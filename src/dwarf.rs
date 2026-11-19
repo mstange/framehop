@@ -90,6 +90,7 @@ pub trait DwarfUnwinding: Arch {
 
     /// `rule_table` is where rules derived from this row may store decoded rules
     /// which don't fit into the rule itself.
+    #[allow(clippy::too_many_arguments)]
     fn unwind_frame<F, R, UCS, ES>(
         section: &impl UnwindSection<R>,
         unwind_info: &UnwindTableRow<R::Offset, UCS>,
@@ -97,6 +98,8 @@ pub trait DwarfUnwinding: Arch {
         rule_table: &mut RuleTable<Self>,
         regs: &mut Self::UnwindRegs,
         is_first_frame: bool,
+        is_signal_frame: bool,
+        signal_aware: bool,
         read_stack: &mut F,
     ) -> Result<UnwindResult<Self::UnwindRule>, DwarfUnwinderError>
     where
@@ -179,6 +182,7 @@ where
         &mut self,
         regs: &mut A::UnwindRegs,
         is_first_frame: bool,
+        signal_aware: bool,
         rel_lookup_address: u32,
         fde_offset: u32,
         read_stack: &mut F,
@@ -204,7 +208,7 @@ where
                 if let Err(DwarfUnwinderError::UnwindInfoForAddressFailed(_)) = unwind_info {
                     return Ok(UnwindResult::ExecRule(A::rule_if_uncovered_by_fde()));
                 }
-                let (unwind_info, encoding) = unwind_info?;
+                let (unwind_info, encoding, is_signal_frame) = unwind_info?;
                 A::unwind_frame::<F, R, UCS, ES>(
                     &eh_frame,
                     unwind_info,
@@ -212,6 +216,8 @@ where
                     self.rule_table,
                     regs,
                     is_first_frame,
+                    is_signal_frame,
+                    signal_aware,
                     read_stack,
                 )
             }
@@ -229,7 +235,7 @@ where
                 if let Err(DwarfUnwinderError::UnwindInfoForAddressFailed(_)) = unwind_info {
                     return Ok(UnwindResult::ExecRule(A::rule_if_uncovered_by_fde()));
                 }
-                let (unwind_info, encoding) = unwind_info?;
+                let (unwind_info, encoding, is_signal_frame) = unwind_info?;
                 A::unwind_frame::<F, R, UCS, ES>(
                     &debug_frame,
                     unwind_info,
@@ -237,19 +243,22 @@ where
                     self.rule_table,
                     regs,
                     is_first_frame,
+                    is_signal_frame,
+                    signal_aware,
                     read_stack,
                 )
             }
         }
     }
 
+    #[allow(clippy::type_complexity)]
     fn unwind_info_for_fde<'c, US: UnwindSection<R>>(
         bases: &BaseAddresses,
         unwind_context: &'c mut UnwindContext<R::Offset, UCS>,
         unwind_section: &US,
         lookup_svma: u64,
         fde_offset: u32,
-    ) -> Result<(&'c UnwindTableRow<R::Offset, UCS>, Encoding), DwarfUnwinderError> {
+    ) -> Result<(&'c UnwindTableRow<R::Offset, UCS>, Encoding, bool), DwarfUnwinderError> {
         let fde = unwind_section.fde_from_offset(
             bases,
             US::Offset::from(R::Offset::from_u32(fde_offset)),
@@ -257,10 +266,11 @@ where
         );
         let fde = fde.map_err(DwarfUnwinderError::FdeFromOffsetFailed)?;
         let encoding = fde.cie().encoding();
+        let is_signal_frame = fde.is_signal_trampoline();
         let unwind_info: &UnwindTableRow<_, _> = fde
             .unwind_info_for_address(unwind_section, bases, unwind_context, lookup_svma)
             .map_err(DwarfUnwinderError::UnwindInfoForAddressFailed)?;
-        Ok((unwind_info, encoding))
+        Ok((unwind_info, encoding, is_signal_frame))
     }
 }
 
