@@ -471,6 +471,12 @@ where
     UR: DwarfUnwindRegs,
     S: EvaluationStorage<R>,
 {
+    // The evaluator wraps at the address size.
+    if encoding.address_size == 8 {
+        if let Some((register, offset)) = register_and_offset(&expr) {
+            return Some(regs.get(register)?.wrapping_add(offset as u64));
+        }
+    }
     let mut eval = Evaluation::<R, S>::new_in(expr.0, encoding);
     let mut result = eval.evaluate().ok()?;
     loop {
@@ -501,6 +507,20 @@ where
     } else {
         None
     }
+}
+
+/// The register and offset of an expression that is a single `DW_OP_breg`.
+/// glibc's x86-64 signal trampoline locates each saved register with one.
+fn register_and_offset<R: Reader>(expr: &Expression<R>) -> Option<(Register, i64)> {
+    let mut bytes = expr.0.clone();
+    let register = bytes.read_u8().ok()?.checked_sub(gimli::DW_OP_breg0.0)?;
+    if register >= 32 {
+        return None;
+    }
+    let offset = bytes.read_sleb128().ok()?;
+    bytes
+        .is_empty()
+        .then_some((Register(register.into()), offset))
 }
 
 pub fn eval_register_rule<R, F, UR, S>(
@@ -607,6 +627,37 @@ mod tests {
             ),
             Some(0x2000)
         );
+    }
+
+    #[test]
+    fn eval_register_and_offset_expression_wraps_at_address_size() {
+        // DW_OP_breg7(RSP) 32
+        let expression = [0x77, 0x20];
+        let mut section = DebugFrame::from(EndianSlice::new(&expression, LittleEndian));
+        section.set_address_size(8);
+        let rule = CfaRule::Expression(UnwindExpression {
+            offset: 0,
+            length: expression.len(),
+        });
+        let regs = UnwindRegsX86_64::new(0, 0xffff_fff0, 0);
+        let mut read_stack = |_| Err(());
+
+        for (address_size, cfa) in [(8, 0x1_0000_0010), (4, 0x10)] {
+            let encoding = Encoding {
+                address_size,
+                ..encoding()
+            };
+            assert_eq!(
+                eval_cfa_rule::<_, _, _, StoreOnHeap>(
+                    &section,
+                    &rule,
+                    encoding,
+                    &regs,
+                    &mut read_stack,
+                ),
+                Some(cfa)
+            );
+        }
     }
 
     #[test]
