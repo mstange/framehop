@@ -90,6 +90,7 @@ pub trait DwarfUnwinding: Arch {
 
     /// `rule_table` is where rules derived from this row may store decoded rules
     /// which don't fit into the rule itself.
+    #[allow(clippy::too_many_arguments)]
     fn unwind_frame<F, R, UCS, ES>(
         section: &impl UnwindSection<R>,
         unwind_info: &UnwindTableRow<R::Offset, UCS>,
@@ -97,6 +98,7 @@ pub trait DwarfUnwinding: Arch {
         rule_table: &mut RuleTable<Self>,
         regs: &mut Self::UnwindRegs,
         is_first_frame: bool,
+        is_signal_frame: bool,
         read_stack: &mut F,
     ) -> Result<UnwindResult<Self::UnwindRule>, DwarfUnwinderError>
     where
@@ -204,7 +206,7 @@ where
                 if let Err(DwarfUnwinderError::UnwindInfoForAddressFailed(_)) = unwind_info {
                     return Ok(UnwindResult::ExecRule(A::rule_if_uncovered_by_fde()));
                 }
-                let (unwind_info, encoding) = unwind_info?;
+                let (unwind_info, encoding, is_signal_frame) = unwind_info?;
                 A::unwind_frame::<F, R, UCS, ES>(
                     &eh_frame,
                     unwind_info,
@@ -212,6 +214,7 @@ where
                     self.rule_table,
                     regs,
                     is_first_frame,
+                    is_signal_frame,
                     read_stack,
                 )
             }
@@ -229,7 +232,7 @@ where
                 if let Err(DwarfUnwinderError::UnwindInfoForAddressFailed(_)) = unwind_info {
                     return Ok(UnwindResult::ExecRule(A::rule_if_uncovered_by_fde()));
                 }
-                let (unwind_info, encoding) = unwind_info?;
+                let (unwind_info, encoding, is_signal_frame) = unwind_info?;
                 A::unwind_frame::<F, R, UCS, ES>(
                     &debug_frame,
                     unwind_info,
@@ -237,19 +240,21 @@ where
                     self.rule_table,
                     regs,
                     is_first_frame,
+                    is_signal_frame,
                     read_stack,
                 )
             }
         }
     }
 
+    #[allow(clippy::type_complexity)]
     fn unwind_info_for_fde<'c, US: UnwindSection<R>>(
         bases: &BaseAddresses,
         unwind_context: &'c mut UnwindContext<R::Offset, UCS>,
         unwind_section: &US,
         lookup_svma: u64,
         fde_offset: u32,
-    ) -> Result<(&'c UnwindTableRow<R::Offset, UCS>, Encoding), DwarfUnwinderError> {
+    ) -> Result<(&'c UnwindTableRow<R::Offset, UCS>, Encoding, bool), DwarfUnwinderError> {
         let fde = unwind_section.fde_from_offset(
             bases,
             US::Offset::from(R::Offset::from_u32(fde_offset)),
@@ -257,10 +262,11 @@ where
         );
         let fde = fde.map_err(DwarfUnwinderError::FdeFromOffsetFailed)?;
         let encoding = fde.cie().encoding();
+        let is_signal_frame = fde.is_signal_trampoline();
         let unwind_info: &UnwindTableRow<_, _> = fde
             .unwind_info_for_address(unwind_section, bases, unwind_context, lookup_svma)
             .map_err(DwarfUnwinderError::UnwindInfoForAddressFailed)?;
-        Ok((unwind_info, encoding))
+        Ok((unwind_info, encoding, is_signal_frame))
     }
 }
 
@@ -461,6 +467,12 @@ where
     UR: DwarfUnwindRegs,
     S: EvaluationStorage<R>,
 {
+    // The evaluator wraps at the address size.
+    if encoding.address_size == 8 {
+        if let Some((register, offset)) = register_and_offset(&expr) {
+            return Some(regs.get(register)?.wrapping_add(offset as u64));
+        }
+    }
     let mut eval = Evaluation::<R, S>::new_in(expr.0, encoding);
     let mut result = eval.evaluate().ok()?;
     loop {
@@ -491,6 +503,20 @@ where
     } else {
         None
     }
+}
+
+/// The register and offset of an expression that is a single `DW_OP_breg`.
+/// glibc's x86-64 signal trampoline locates each saved register with one.
+fn register_and_offset<R: Reader>(expr: &Expression<R>) -> Option<(Register, i64)> {
+    let mut bytes = expr.0.clone();
+    let register = bytes.read_u8().ok()?.checked_sub(gimli::DW_OP_breg0.0)?;
+    if register >= 32 {
+        return None;
+    }
+    let offset = bytes.read_sleb128().ok()?;
+    bytes
+        .is_empty()
+        .then_some((Register(register.into()), offset))
 }
 
 pub fn eval_register_rule<R, F, UR, S>(
@@ -597,6 +623,37 @@ mod tests {
             ),
             Some(0x2000)
         );
+    }
+
+    #[test]
+    fn eval_register_and_offset_expression_wraps_at_address_size() {
+        // DW_OP_breg7(RSP) 32
+        let expression = [0x77, 0x20];
+        let mut section = DebugFrame::from(EndianSlice::new(&expression, LittleEndian));
+        section.set_address_size(8);
+        let rule = CfaRule::Expression(UnwindExpression {
+            offset: 0,
+            length: expression.len(),
+        });
+        let regs = UnwindRegsX86_64::new(0, 0xffff_fff0, 0);
+        let mut read_stack = |_| Err(());
+
+        for (address_size, cfa) in [(8, 0x1_0000_0010), (4, 0x10)] {
+            let encoding = Encoding {
+                address_size,
+                ..encoding()
+            };
+            assert_eq!(
+                eval_cfa_rule::<_, _, _, StoreOnHeap>(
+                    &section,
+                    &rule,
+                    encoding,
+                    &regs,
+                    &mut read_stack,
+                ),
+                Some(cfa)
+            );
+        }
     }
 
     #[test]

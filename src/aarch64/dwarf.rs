@@ -76,6 +76,7 @@ impl DwarfUnwinding for ArchAarch64 {
         rule_table: &mut RuleTableAarch64,
         regs: &mut Self::UnwindRegs,
         is_first_frame: bool,
+        _is_signal_frame: bool,
         read_stack: &mut F,
     ) -> Result<UnwindResult<Self::UnwindRule>, DwarfUnwinderError>
     where

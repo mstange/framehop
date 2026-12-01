@@ -370,6 +370,7 @@ mod tests {
                 }
                 UnwindResult::Uncacheable(ra) => (false, ra, regs),
                 UnwindResult::UncacheableError(err) => panic!("unexpected error: {err}"),
+                result => panic!("unexpected result: {result:?}"),
             })
         })
     }

@@ -60,15 +60,29 @@ pub trait Unwinder: Clone {
     /// to make an educated guess at a pointer authentication mask for Aarch64 return addresses.
     fn max_known_code_address(&self) -> u64;
 
-    /// Unwind a single frame, to recover return address and caller register values.
+    /// Unwind a single frame, to recover the caller's address and register values.
     /// This is the main entry point for unwinding.
+    ///
+    /// Returns the address to unwind the caller with, or `None` at the end of the stack.
+    /// Pass it to the next call unchanged. It is usually a
+    /// [`FrameAddress::ReturnAddress`]. After a signal frame, it is a
+    /// [`FrameAddress::InstructionPointer`], because the caller was interrupted there and
+    /// did not call anything.
+    ///
+    /// The stack pointer of a signal frame's caller can be lower than the signal frame's,
+    /// because a signal handler can run on its own stack. So the stack pointer does not
+    /// bound a walk that crosses signal frames, and a loop that calls this method needs a
+    /// limit on their number. [`iter_frames`](Self::iter_frames) has one.
+    ///
+    /// Signal frames are recognized on x86-64, from DWARF CFI that marks them. If that CFI
+    /// cannot be evaluated, the frame is unwound with the fallback rule, like any other.
     fn unwind_frame<F>(
         &self,
         address: FrameAddress,
         regs: &mut Self::UnwindRegs,
         cache: &mut Self::Cache,
         read_stack: &mut F,
-    ) -> Result<Option<u64>, Error>
+    ) -> Result<Option<FrameAddress>, Error>
     where
         F: FnMut(u64) -> Result<u64, ()>;
 
@@ -89,13 +103,16 @@ pub trait Unwinder: Clone {
     /// a module share the key, so one cache can be used with this method and with
     /// [`unwind_frame`](Unwinder::unwind_frame) on any unwinder. The fallback rule is
     /// not cached.
+    ///
+    /// The returned address is as for [`unwind_frame`](Unwinder::unwind_frame), including
+    /// after signal frames.
     fn unwind_frame_with_module<F>(
         module: Option<&Self::Module>,
         address: FrameAddress,
         regs: &mut Self::UnwindRegs,
         cache: &mut Self::Cache,
         read_stack: &mut F,
-    ) -> Result<Option<u64>, Error>
+    ) -> Result<Option<FrameAddress>, Error>
     where
         F: FnMut(u64) -> Result<u64, ()>;
 
@@ -117,7 +134,8 @@ pub trait Unwinder: Clone {
 /// An iterator for unwinding the entire stack, starting from the initial register values.
 ///
 /// The first yielded frame is the instruction pointer. Subsequent addresses are return
-/// addresses.
+/// addresses, except for the caller of a signal frame, which is the instruction pointer
+/// that the signal interrupted.
 ///
 /// This iterator attempts to detect if stack unwinding completed successfully, or if the
 /// stack was truncated prematurely. If it thinks that it successfully found the root
@@ -138,7 +156,15 @@ pub struct UnwindIterator<'u, 'c, 'r, U: Unwinder, F: FnMut(u64) -> Result<u64, 
     regs: U::UnwindRegs,
     cache: &'c mut U::Cache,
     read_stack: &'r mut F,
+    interrupted_frames: usize,
+    /// Whether `next()` has stepped out of a frame. The state can't tell, because the
+    /// caller of a signal frame is an instruction pointer, like the first frame.
+    stepped: bool,
 }
+
+/// The most interrupted frames that an [`UnwindIterator`] yields. The stack pointer may move
+/// backwards across a signal frame, so this is what ends a walk that goes in circles.
+const MAX_INTERRUPTED_FRAMES: usize = 64;
 
 enum UnwindIteratorState {
     Initial(u64),
@@ -161,6 +187,8 @@ impl<'u, 'c, 'r, U: Unwinder, F: FnMut(u64) -> Result<u64, ()>> UnwindIterator<'
             regs,
             cache,
             read_stack,
+            interrupted_frames: 0,
+            stepped: false,
         }
     }
 }
@@ -169,7 +197,9 @@ impl<U: Unwinder, F: FnMut(u64) -> Result<u64, ()>> UnwindIterator<'_, '_, '_, U
     /// Yield the next frame in the stack.
     ///
     /// The first frame is `Ok(Some(FrameAddress::InstructionPointer(...)))`.
-    /// Subsequent frames are `Ok(Some(FrameAddress::ReturnAddress(...)))`.
+    /// Subsequent frames are `Ok(Some(FrameAddress::ReturnAddress(...)))`, except for a
+    /// frame that a signal interrupted, which is again an instruction pointer.
+    /// The 65th interrupted frame is an error.
     ///
     /// If a root function has been reached, this iterator completes with `Ok(None)`.
     /// Otherwise it completes with `Err(...)`, usually indicating that a certain stack
@@ -182,17 +212,28 @@ impl<U: Unwinder, F: FnMut(u64) -> Result<u64, ()>> UnwindIterator<'_, '_, '_, U
                 return Ok(Some(FrameAddress::InstructionPointer(pc)));
             }
             UnwindIteratorState::Unwinding(address) => {
-                self.unwinder
-                    .unwind_frame(address, &mut self.regs, self.cache, self.read_stack)?
+                let next = self.unwinder.unwind_frame(
+                    address,
+                    &mut self.regs,
+                    self.cache,
+                    self.read_stack,
+                )?;
+                self.stepped = true;
+                next
             }
             UnwindIteratorState::Done => return Ok(None),
         };
         match next {
-            Some(return_address) => {
-                let return_address = FrameAddress::from_return_address(return_address)
-                    .ok_or(Error::ReturnAddressIsNull)?;
-                self.state = UnwindIteratorState::Unwinding(return_address);
-                Ok(Some(return_address))
+            Some(address) => {
+                if !address.is_return_address() {
+                    if self.interrupted_frames == MAX_INTERRUPTED_FRAMES {
+                        self.state = UnwindIteratorState::Done;
+                        return Err(Error::DidNotAdvance);
+                    }
+                    self.interrupted_frames += 1;
+                }
+                self.state = UnwindIteratorState::Unwinding(address);
+                Ok(Some(address))
             }
             None => {
                 self.state = UnwindIteratorState::Done;
@@ -228,12 +269,7 @@ where
     pub fn last_val_expression_values(
         &self,
     ) -> impl Iterator<Item = crate::aarch64::ValExpressionValue> + '_ {
-        let stepped = !matches!(
-            self.state,
-            UnwindIteratorState::Initial(_)
-                | UnwindIteratorState::Unwinding(FrameAddress::InstructionPointer(_))
-        );
-        stepped
+        self.stepped
             .then_some(&self.regs)
             .into_iter()
             .flat_map(|regs| regs.val_expression_values())
@@ -291,6 +327,15 @@ fn next_module_cache_key(counter: &CacheKeyCounter) -> u64 {
             Err(current) => key = current,
         }
     }
+}
+
+/// Converts the return address that an unwind rule produced into the address to unwind
+/// the caller with.
+#[inline(always)]
+fn to_return_address(return_address: Option<u64>) -> Result<Option<FrameAddress>, Error> {
+    return_address
+        .map(|address| FrameAddress::from_return_address(address).ok_or(Error::ReturnAddressIsNull))
+        .transpose()
 }
 
 cfg_if::cfg_if! {
@@ -398,7 +443,7 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
         regs: &mut A::UnwindRegs,
         cache: &mut Cache<A::UnwindRule, P>,
         read_stack: &mut F,
-    ) -> Result<Option<u64>, Error>
+    ) -> Result<Option<FrameAddress>, Error>
     where
         F: FnMut(u64) -> Result<u64, ()>,
     {
@@ -412,7 +457,7 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
         regs: &mut A::UnwindRegs,
         cache: &mut Cache<A::UnwindRule, P>,
         read_stack: &mut F,
-    ) -> Result<Option<u64>, Error>
+    ) -> Result<Option<FrameAddress>, Error>
     where
         F: FnMut(u64) -> Result<u64, ()>,
     {
@@ -429,7 +474,7 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
         regs: &mut A::UnwindRegs,
         cache: &mut Cache<A::UnwindRule, P>,
         read_stack: &mut F,
-    ) -> Result<Option<u64>, Error>
+    ) -> Result<Option<FrameAddress>, Error>
     where
         F: FnMut(u64) -> Result<u64, ()>,
     {
@@ -438,19 +483,22 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
         let Some((module, relative_lookup_address)) = module else {
             // The fallback rule is the same for all addresses outside of modules, and it
             // costs nothing to compute, so it isn't cached.
-            return A::UnwindRule::fallback_rule().exec(
+            let return_address = A::UnwindRule::fallback_rule().exec(
                 &cache.rule_table,
                 is_first_frame,
                 regs,
                 read_stack,
-            );
+            )?;
+            return to_return_address(return_address);
         };
         // Rules for addresses in a module only depend on that module, so they are cached
         // under the module's key and shared by all unwinders which have this module.
         let cache_key = module.cache_key | (u64::from(is_first_frame) * FIRST_FRAME_KEY_BIT);
         let cache_handle = match cache.rule_cache.lookup(lookup_address, cache_key) {
             CacheResult::Hit(unwind_rule) => {
-                return unwind_rule.exec(&cache.rule_table, is_first_frame, regs, read_stack);
+                let return_address =
+                    unwind_rule.exec(&cache.rule_table, is_first_frame, regs, read_stack)?;
+                return to_return_address(return_address);
             }
             CacheResult::Miss(handle) => handle,
         };
@@ -464,15 +512,27 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
             read_stack,
         ) {
             Ok(UnwindResult::ExecRule(rule)) => rule,
-            Ok(UnwindResult::Uncacheable(return_address)) => return Ok(Some(return_address)),
+            Ok(UnwindResult::ExecRuleUncached(rule)) => {
+                let return_address =
+                    rule.exec(&cache.rule_table, is_first_frame, regs, read_stack)?;
+                return to_return_address(return_address);
+            }
+            Ok(UnwindResult::Uncacheable(return_address)) => {
+                return to_return_address(Some(return_address))
+            }
             Ok(UnwindResult::UncacheableError(err)) => return Err(err),
+            Ok(UnwindResult::Interrupted(address)) => {
+                return Ok(Some(FrameAddress::InstructionPointer(address)))
+            }
             Err(_err) => {
                 // eprintln!("Unwinder error: {}", err);
                 A::UnwindRule::fallback_rule()
             }
         };
         cache.rule_cache.insert(cache_handle, unwind_rule);
-        unwind_rule.exec(&cache.rule_table, is_first_frame, regs, read_stack)
+        let return_address =
+            unwind_rule.exec(&cache.rule_table, is_first_frame, regs, read_stack)?;
+        to_return_address(return_address)
     }
 
     fn unwind_frame_impl<F>(
@@ -1215,7 +1275,7 @@ mod unwind_frame_with_module_tests {
     }
 
     /// The result of unwinding a return address, the caller's lr and the cache stats.
-    type Outcome = (Result<Option<u64>, Error>, u64, CacheStats);
+    type Outcome = (Result<Option<FrameAddress>, Error>, u64, CacheStats);
 
     fn unwind(
         cache: &mut CacheAarch64,
@@ -1224,7 +1284,7 @@ mod unwind_frame_with_module_tests {
             &mut UnwindRegsAarch64,
             &mut CacheAarch64,
             &mut dyn FnMut(u64) -> Result<u64, ()>,
-        ) -> Result<Option<u64>, Error>,
+        ) -> Result<Option<FrameAddress>, Error>,
         return_address: u64,
     ) -> Outcome {
         // A frame record at 0x1000 that points to the caller's frame record at 0x2000
@@ -1301,11 +1361,11 @@ mod unwind_frame_with_module_tests {
         let lib = module(0x8000);
         let mut cache = CacheAarch64::new();
         let (result, _, stats) = with_module(None, &mut cache, 0x3000);
-        assert_eq!(result, Ok(Some(0x5678)));
+        assert_eq!(result, Ok(FrameAddress::from_return_address(0x5678)));
         assert_eq!(stats.total(), 0);
         // A module that doesn't contain the address is ignored.
         let (result, _, stats) = with_module(Some(&lib), &mut cache, 0x3000);
-        assert_eq!(result, Ok(Some(0x5678)));
+        assert_eq!(result, Ok(FrameAddress::from_return_address(0x5678)));
         assert_eq!(stats.total(), 0);
         // The lookup address of a return address is one byte before it.
         let (_, _, stats) = with_module(Some(&lib), &mut cache, 0x8000);
