@@ -308,6 +308,10 @@ cfg_if::cfg_if! {
 pub struct UnwinderInternal<D, A, P> {
     /// sorted by avma_range.start
     modules: Vec<Module<D>>,
+    /// The avma_range.start of each module in `modules`. Finding a module searches this
+    /// array, which is much smaller than `modules`, so the search touches fewer cache
+    /// lines.
+    module_starts: Vec<u64>,
     /// Incremented every time modules is changed.
     modules_generation: u64,
     _arch: PhantomData<A>,
@@ -324,6 +328,7 @@ impl<D, A, P> Clone for UnwinderInternal<D, A, P> {
     fn clone(&self) -> Self {
         Self {
             modules: self.modules.clone(),
+            module_starts: self.module_starts.clone(),
             modules_generation: self.modules_generation,
             _arch: PhantomData,
             _allocation_policy: PhantomData,
@@ -335,6 +340,7 @@ impl<D, A, P> UnwinderInternal<D, A, P> {
     pub fn new() -> Self {
         Self {
             modules: Vec::new(),
+            module_starts: Vec::new(),
             modules_generation: next_global_modules_generation(),
             _arch: PhantomData,
             _allocation_policy: PhantomData,
@@ -344,24 +350,26 @@ impl<D, A, P> UnwinderInternal<D, A, P> {
 
 impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInternal<D, A, P> {
     pub fn add_module(&mut self, module: Module<D>) {
-        let insertion_index = match self
-            .modules
-            .binary_search_by_key(&module.avma_range.start, |module| module.avma_range.start)
-        {
+        let start = module.avma_range.start;
+        let insertion_index = match self.module_starts.binary_search(&start) {
             Ok(i) => i, // unexpected
             Err(i) => i,
         };
+        // Reserve first, so that the two lists stay the same length if this panics.
+        self.modules.reserve(1);
+        self.module_starts.reserve(1);
         self.modules.insert(insertion_index, module);
+        self.module_starts.insert(insertion_index, start);
         self.modules_generation = next_global_modules_generation();
     }
 
     pub fn remove_module(&mut self, module_address_range_start: u64) {
         if let Ok(index) = self
-            .modules
-            .binary_search_by_key(&module_address_range_start, |module| {
-                module.avma_range.start
-            })
+            .module_starts
+            .binary_search(&module_address_range_start)
         {
+            self.module_starts.remove(index);
+            // The module is dropped after it is removed, even if dropping it panics.
             self.modules.remove(index);
             self.modules_generation = next_global_modules_generation();
         };
@@ -372,19 +380,13 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
     }
 
     fn find_module_for_address(&self, address: u64) -> Option<(&Module<D>, u32)> {
-        let module = match self
-            .modules
-            .binary_search_by_key(&address, |m| m.avma_range.start)
-        {
-            Ok(i) => &self.modules[i],
-            Err(insertion_index) => {
-                if insertion_index == 0 {
-                    // address is before first known module
-                    return None;
-                }
-                &self.modules[insertion_index - 1]
-            }
-        };
+        // The last module that starts at or before the address. None if the address is
+        // before the first known module.
+        let index = self
+            .module_starts
+            .partition_point(|&start| start <= address)
+            .checked_sub(1)?;
+        let module = &self.modules[index];
         Some((module, module.relative_address(address)?))
     }
 
@@ -1311,5 +1313,59 @@ mod unwind_frame_with_module_tests {
         assert_eq!(stats.total(), 0);
         let (_, _, stats) = with_module(Some(&lib), &mut cache, 0x8001);
         assert_eq!(stats.total(), 1);
+    }
+}
+
+#[cfg(test)]
+mod module_lookup_tests {
+    use super::*;
+    use crate::cache::MayAllocateDuringUnwind;
+    use crate::x86_64::ArchX86_64;
+
+    type Unw = UnwinderInternal<Vec<u8>, ArchX86_64, MayAllocateDuringUnwind>;
+
+    #[test]
+    fn finds_the_module_that_contains_an_address() {
+        let mut unw = Unw::new();
+        let mut reference: Vec<u64> = Vec::new();
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..500 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let start = 0x1000 * (x % 100);
+            match reference.binary_search(&start) {
+                Ok(i) if x & 1 == 0 => {
+                    unw.remove_module(start);
+                    reference.remove(i);
+                }
+                Ok(_) => {}
+                Err(i) => {
+                    let section_info = ExplicitModuleSectionInfo::<Vec<u8>>::default();
+                    unw.add_module(Module::new(
+                        String::new(),
+                        start..start + 0x100,
+                        start,
+                        section_info,
+                    ));
+                    reference.insert(i, start);
+                }
+            }
+            assert_eq!(unw.module_starts, reference);
+            for addr in (0..0x1000 * 101).step_by(0x80) {
+                let expected = reference
+                    .iter()
+                    .copied()
+                    .find(|&s| s <= addr && addr < s + 0x100);
+                let found = unw
+                    .find_module_for_address(addr)
+                    .map(|(m, _)| m.avma_range.start);
+                assert_eq!(found, expected, "lookup of {addr:#x}");
+            }
+        }
+        assert_eq!(
+            unw.max_known_code_address(),
+            reference.last().unwrap() + 0x100
+        );
     }
 }
