@@ -21,8 +21,7 @@ impl<R: UnwindRule> RuleCache<R> {
         }
     }
 
-    /// `key` is the module's cache key, or the unwinder's modules generation for
-    /// addresses outside of all modules.
+    /// `key` is the cache key of the module that contains the address.
     pub fn lookup(&mut self, address: u64, key: u64) -> CacheResult<R> {
         let slot = (address % (CACHE_ENTRY_COUNT as u64)) as u16;
         match &self.entries[slot as usize] {
@@ -83,7 +82,8 @@ struct CacheEntry<R: UnwindRule> {
     unwind_rule: R,
 }
 
-/// Statistics about the effectiveness of the rule cache.
+/// Statistics about the effectiveness of the rule cache. Addresses outside of all
+/// modules don't use the cache, so they are not counted.
 #[derive(Default, Debug, Clone, Copy)]
 pub struct CacheStats {
     /// The number of successful cache hits.
@@ -91,11 +91,9 @@ pub struct CacheStats {
     /// The number of cache misses that were due to an empty slot.
     pub miss_empty_slot_count: u64,
     /// The number of cache misses that were due to a filled slot whose rule was
-    /// stored for a different module. (For addresses outside of all modules, rules
-    /// are stored for the unwinder's current set of modules instead.) This means that
-    /// either the slot holds a rule for the same address in a different module, for
-    /// example from another unwinder which shares the cache, or the modules have
-    /// changed since the rule was stored.
+    /// stored for the same address in a different module. That module can be from
+    /// another unwinder which shares the cache, or it was at this address before
+    /// and has been removed.
     pub miss_wrong_modules_count: u64,
     /// The number of cache misses that were due to cache slot collisions of
     /// different addresses.

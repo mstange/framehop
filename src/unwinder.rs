@@ -251,36 +251,32 @@ impl<U: Unwinder, F: FnMut(u64) -> Result<u64, ()>> FallibleIterator
     }
 }
 
-/// This global generation counter makes it so that the cache can be shared
-/// between multiple unwinders. It also hands out the modules' cache keys, so a
-/// module's key never equals an unwinder's generation.
-/// A generation is never reused, because a cache can outlive any number of module
-/// changes, and a reused generation could make it apply a rule from an old module.
-/// When the counter runs out, changing modules panics instead. Targets without
-/// 64-bit atomics use a 32-bit counter.
+/// This global counter hands out the modules' cache keys. Because the keys are
+/// global, a cache can be shared between multiple unwinders.
+/// A key is never reused, because a cache can outlive any number of modules, and a
+/// reused key could make it apply a rule from an old module. When the counter runs
+/// out, creating a module panics instead. Targets without 64-bit atomics use a
+/// 32-bit counter.
 #[cfg(target_has_atomic = "64")]
-type GenerationCounter = core::sync::atomic::AtomicU64;
+type CacheKeyCounter = core::sync::atomic::AtomicU64;
 #[cfg(not(target_has_atomic = "64"))]
-type GenerationCounter = core::sync::atomic::AtomicU32;
+type CacheKeyCounter = core::sync::atomic::AtomicU32;
 
-static GLOBAL_MODULES_GENERATION: GenerationCounter = GenerationCounter::new(0);
+static GLOBAL_MODULE_CACHE_KEYS: CacheKeyCounter = CacheKeyCounter::new(0);
 
-fn next_global_modules_generation() -> u64 {
-    next_modules_generation(&GLOBAL_MODULES_GENERATION)
+fn next_global_module_cache_key() -> u64 {
+    next_module_cache_key(&GLOBAL_MODULE_CACHE_KEYS)
 }
 
 // The conversion widens a u32 on targets without 64-bit atomics.
 #[allow(clippy::useless_conversion)]
-fn next_modules_generation(counter: &GenerationCounter) -> u64 {
-    let mut generation = counter.load(Ordering::Relaxed);
+fn next_module_cache_key(counter: &CacheKeyCounter) -> u64 {
+    let mut key = counter.load(Ordering::Relaxed);
     loop {
-        let next = generation
-            .checked_add(1)
-            .expect("module generation exhausted");
-        match counter.compare_exchange_weak(generation, next, Ordering::Relaxed, Ordering::Relaxed)
-        {
-            Ok(_) => return generation.into(),
-            Err(current) => generation = current,
+        let next = key.checked_add(1).expect("module cache keys exhausted");
+        match counter.compare_exchange_weak(key, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return key.into(),
+            Err(current) => key = current,
         }
     }
 }
@@ -312,8 +308,6 @@ pub struct UnwinderInternal<D, A, P> {
     /// array, which is much smaller than `modules`, so the search touches fewer cache
     /// lines.
     module_starts: Vec<u64>,
-    /// Incremented every time modules is changed.
-    modules_generation: u64,
     _arch: PhantomData<A>,
     _allocation_policy: PhantomData<P>,
 }
@@ -329,7 +323,6 @@ impl<D, A, P> Clone for UnwinderInternal<D, A, P> {
         Self {
             modules: self.modules.clone(),
             module_starts: self.module_starts.clone(),
-            modules_generation: self.modules_generation,
             _arch: PhantomData,
             _allocation_policy: PhantomData,
         }
@@ -341,7 +334,6 @@ impl<D, A, P> UnwinderInternal<D, A, P> {
         Self {
             modules: Vec::new(),
             module_starts: Vec::new(),
-            modules_generation: next_global_modules_generation(),
             _arch: PhantomData,
             _allocation_policy: PhantomData,
         }
@@ -360,7 +352,6 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
         self.module_starts.reserve(1);
         self.modules.insert(insertion_index, module);
         self.module_starts.insert(insertion_index, start);
-        self.modules_generation = next_global_modules_generation();
     }
 
     pub fn remove_module(&mut self, module_address_range_start: u64) {
@@ -371,7 +362,6 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
             self.module_starts.remove(index);
             // The module is dropped after it is removed, even if dropping it panics.
             self.modules.remove(index);
-            self.modules_generation = next_global_modules_generation();
         };
     }
 
@@ -401,15 +391,7 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
         F: FnMut(u64) -> Result<u64, ()>,
     {
         let module = self.find_module_for_address(address.address_for_lookup());
-        // Rules for addresses outside all modules depend on the whole set of modules.
-        Self::unwind_frame_in_module(
-            module,
-            self.modules_generation,
-            address,
-            regs,
-            cache,
-            read_stack,
-        )
+        Self::unwind_frame_in_module(module, address, regs, cache, read_stack)
     }
 
     pub fn unwind_frame_with_module<F>(
@@ -423,31 +405,14 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
         F: FnMut(u64) -> Result<u64, ()>,
     {
         let lookup_address = address.address_for_lookup();
-        match module.and_then(|m| Some((m, m.relative_address(lookup_address)?))) {
-            Some(module) => {
-                // The key does not matter, because a module is found.
-                Self::unwind_frame_in_module(Some(module), 0, address, regs, cache, read_stack)
-            }
-            None => {
-                // There is no unwinder generation that we could cache the fallback rule
-                // under. It costs nothing to compute, so don't cache it.
-                let is_first_frame = !address.is_return_address();
-                A::UnwindRule::fallback_rule().exec(
-                    &cache.rule_table,
-                    is_first_frame,
-                    regs,
-                    read_stack,
-                )
-            }
-        }
+        let module = module.and_then(|m| Some((m, m.relative_address(lookup_address)?)));
+        Self::unwind_frame_in_module(module, address, regs, cache, read_stack)
     }
 
     /// Unwinds with `module`, the module that contains `address` and the relative lookup
-    /// address in it. If `module` is `None`, the fallback rule is cached under
-    /// `no_module_cache_key`.
+    /// address in it, or with the fallback rule if there is no such module.
     fn unwind_frame_in_module<F>(
         module: Option<(&Module<D>, u32)>,
-        no_module_cache_key: u64,
         address: FrameAddress,
         regs: &mut A::UnwindRegs,
         cache: &mut Cache<A::UnwindRule, P>,
@@ -458,40 +423,39 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
     {
         let lookup_address = address.address_for_lookup();
         let is_first_frame = !address.is_return_address();
+        let Some((module, relative_lookup_address)) = module else {
+            // The fallback rule is the same for all addresses outside of modules, and it
+            // costs nothing to compute, so it isn't cached.
+            return A::UnwindRule::fallback_rule().exec(
+                &cache.rule_table,
+                is_first_frame,
+                regs,
+                read_stack,
+            );
+        };
         // Rules for addresses in a module only depend on that module, so they are cached
         // under the module's key and shared by all unwinders which have this module.
-        let cache_key = match module {
-            Some((module, _)) => module.cache_key,
-            None => no_module_cache_key,
-        };
-        let cache_handle = match cache.rule_cache.lookup(lookup_address, cache_key) {
+        let cache_handle = match cache.rule_cache.lookup(lookup_address, module.cache_key) {
             CacheResult::Hit(unwind_rule) => {
                 return unwind_rule.exec(&cache.rule_table, is_first_frame, regs, read_stack);
             }
             CacheResult::Miss(handle) => handle,
         };
 
-        let unwind_rule = match module {
-            None => A::UnwindRule::fallback_rule(),
-            Some((module, relative_lookup_address)) => {
-                match Self::unwind_frame_impl(
-                    module,
-                    address,
-                    relative_lookup_address,
-                    regs,
-                    cache,
-                    read_stack,
-                ) {
-                    Ok(UnwindResult::ExecRule(rule)) => rule,
-                    Ok(UnwindResult::Uncacheable(return_address)) => {
-                        return Ok(Some(return_address))
-                    }
-                    Ok(UnwindResult::UncacheableError(err)) => return Err(err),
-                    Err(_err) => {
-                        // eprintln!("Unwinder error: {}", err);
-                        A::UnwindRule::fallback_rule()
-                    }
-                }
+        let unwind_rule = match Self::unwind_frame_impl(
+            module,
+            address,
+            relative_lookup_address,
+            regs,
+            cache,
+            read_stack,
+        ) {
+            Ok(UnwindResult::ExecRule(rule)) => rule,
+            Ok(UnwindResult::Uncacheable(return_address)) => return Ok(Some(return_address)),
+            Ok(UnwindResult::UncacheableError(err)) => return Err(err),
+            Err(_err) => {
+                // eprintln!("Unwinder error: {}", err);
+                A::UnwindRule::fallback_rule()
             }
         };
         cache.rule_cache.insert(cache_handle, unwind_rule);
@@ -1069,7 +1033,7 @@ impl<D: Deref<Target = [u8]>> Module<D> {
             base_avma,
             base_svma: section_info.base_svma(),
             unwind_data: Arc::new(unwind_data),
-            cache_key: next_global_modules_generation(),
+            cache_key: next_global_module_cache_key(),
         }
     }
 
@@ -1096,24 +1060,24 @@ impl<D: Deref<Target = [u8]>> Module<D> {
 }
 
 #[cfg(test)]
-mod generation_tests {
+mod cache_key_counter_tests {
     use super::*;
 
     #[test]
-    fn generations_do_not_wrap_at_sixteen_bits() {
-        let counter = GenerationCounter::new(u16::MAX.into());
-        assert_eq!(next_modules_generation(&counter), 65535);
-        assert_eq!(next_modules_generation(&counter), 65536);
+    fn cache_keys_do_not_wrap_at_sixteen_bits() {
+        let counter = CacheKeyCounter::new(u16::MAX.into());
+        assert_eq!(next_module_cache_key(&counter), 65535);
+        assert_eq!(next_module_cache_key(&counter), 65536);
     }
 
     #[cfg(target_has_atomic = "64")]
     #[test]
-    fn exhausted_generation_is_never_reused() {
-        let counter = GenerationCounter::new(u64::MAX - 1);
-        assert_eq!(next_modules_generation(&counter), u64::MAX - 1);
-        assert!(std::panic::catch_unwind(|| next_modules_generation(&counter)).is_err());
+    fn exhausted_cache_key_is_never_reused() {
+        let counter = CacheKeyCounter::new(u64::MAX - 1);
+        assert_eq!(next_module_cache_key(&counter), u64::MAX - 1);
+        assert!(std::panic::catch_unwind(|| next_module_cache_key(&counter)).is_err());
         assert_eq!(counter.load(Ordering::Relaxed), u64::MAX);
-        assert!(std::panic::catch_unwind(|| next_modules_generation(&counter)).is_err());
+        assert!(std::panic::catch_unwind(|| next_module_cache_key(&counter)).is_err());
     }
 }
 
@@ -1182,19 +1146,18 @@ mod cache_key_tests {
     }
 
     #[test]
-    fn addresses_outside_of_modules_are_cached_per_unwinder() {
-        let lib = module(0x1000);
-        let mut a = unwinder(&[&lib]);
-        let b = unwinder(&[&lib]);
+    fn addresses_outside_of_modules_do_not_use_the_cache() {
+        let mut a = unwinder(&[&module(0x1000)]);
         let mut cache = CacheAarch64::new();
 
+        unwind(&a, &mut cache, 0x5000);
+        unwind(&a, &mut cache, 0x5000);
+        assert_eq!(cache.stats().total(), 0);
+        // A module added at the address gets its own rules.
+        a.add_module(module(0x5000));
         assert_eq!(unwind(&a, &mut cache, 0x5000), (0, 0));
         assert_eq!(unwind(&a, &mut cache, 0x5000), (1, 0));
-        assert_eq!(unwind(&b, &mut cache, 0x5000), (0, 1));
-        assert_eq!(unwind(&a, &mut cache, 0x5000), (0, 1));
-        // Adding a module may change the rule for an address outside of all modules.
-        a.add_module(module(0x5000));
-        assert_eq!(unwind(&a, &mut cache, 0x5000), (0, 1));
+        assert_eq!(cache.stats().total(), 2);
     }
 }
 
