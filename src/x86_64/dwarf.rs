@@ -50,7 +50,6 @@ impl DwarfUnwinding for ArchX86_64 {
         regs: &mut Self::UnwindRegs,
         is_first_frame: bool,
         is_signal_frame: bool,
-        signal_aware: bool,
         read_stack: &mut F,
     ) -> Result<UnwindResult<Self::UnwindRule>, DwarfUnwinderError>
     where
@@ -65,7 +64,6 @@ impl DwarfUnwinding for ArchX86_64 {
                 unwind_info,
                 encoding,
                 regs,
-                is_first_frame || signal_aware,
                 read_stack,
             );
             // Whether a signal frame can be unwound depends on the stack and on the caller,
@@ -150,13 +148,12 @@ const SIGNAL_FRAME_REGISTERS: [(Register, Reg); 14] = [
 /// code were saved. Every rule is evaluated with the registers of the signal frame.
 ///
 /// The interrupted code may run on another stack, so its stack pointer can be lower than
-/// the signal frame's. That is an error unless `sp_may_decrease`.
+/// the signal frame's.
 fn unwind_signal_frame<F, R, UCS, ES>(
     section: &impl UnwindSection<R>,
     unwind_info: &UnwindTableRow<R::Offset, UCS>,
     encoding: Encoding,
     regs: &mut UnwindRegsX86_64,
-    sp_may_decrease: bool,
     read_stack: &mut F,
 ) -> Result<UnwindResult<UnwindRuleX86_64>, DwarfUnwinderError>
 where
@@ -192,9 +189,6 @@ where
     let bp = eval(unwind_info.register(X86_64::RBP), Some(old.bp())).unwrap_or(old.bp());
     if sp == old.sp() && ip == old.ip() {
         return Err(DwarfUnwinderError::DidNotAdvance);
-    }
-    if !sp_may_decrease && sp < old.sp() {
-        return Err(DwarfUnwinderError::StackPointerMovedBackwards);
     }
 
     let mut new = UnwindRegsX86_64::new(ip, sp, bp);
@@ -329,11 +323,10 @@ mod test {
         section
     }
 
-    fn unwind_with(
+    fn unwind(
         address: u64,
         regs: &mut UnwindRegsX86_64,
         stack: &[u64],
-        sp_may_decrease: bool,
     ) -> Result<UnwindResult<UnwindRuleX86_64>, DwarfUnwinderError> {
         let section = signal_frame_section();
         let section = EhFrame::new(&section, LittleEndian);
@@ -352,17 +345,8 @@ mod test {
             row,
             fde.cie().encoding(),
             regs,
-            sp_may_decrease,
             &mut read_stack,
         )
-    }
-
-    fn unwind(
-        address: u64,
-        regs: &mut UnwindRegsX86_64,
-        stack: &[u64],
-    ) -> Result<UnwindResult<UnwindRuleX86_64>, DwarfUnwinderError> {
-        unwind_with(address, regs, stack, true)
     }
 
     #[test]
@@ -381,20 +365,6 @@ mod test {
         let mut expected = UnwindRegsX86_64::new(0x123456, 0x8, 0x4567);
         expected.set(Reg::R9, 0x89ab);
         assert_eq!(regs, expected);
-
-        // A caller that cannot deal with a lower stack pointer gets an error.
-        let old = UnwindRegsX86_64::new(0x1000, 0x20, 0x9999);
-        let mut regs = old;
-        let res = unwind_with(0x1000, &mut regs, &stack, false);
-        assert_eq!(
-            res.unwrap_err(),
-            DwarfUnwinderError::StackPointerMovedBackwards
-        );
-        assert_eq!(regs, old);
-        stack[0x38 / 8] = 0x28;
-        let res = unwind_with(0x1000, &mut regs, &stack, false);
-        assert!(matches!(res, Ok(UnwindResult::Interrupted(0x123456))));
-        assert_eq!(regs.sp(), 0x28);
     }
 
     #[test]

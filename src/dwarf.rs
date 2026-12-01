@@ -99,7 +99,6 @@ pub trait DwarfUnwinding: Arch {
         regs: &mut Self::UnwindRegs,
         is_first_frame: bool,
         is_signal_frame: bool,
-        signal_aware: bool,
         read_stack: &mut F,
     ) -> Result<UnwindResult<Self::UnwindRule>, DwarfUnwinderError>
     where
@@ -182,7 +181,6 @@ where
         &mut self,
         regs: &mut A::UnwindRegs,
         is_first_frame: bool,
-        signal_aware: bool,
         rel_lookup_address: u32,
         fde_offset: u32,
         read_stack: &mut F,
@@ -217,7 +215,6 @@ where
                     regs,
                     is_first_frame,
                     is_signal_frame,
-                    signal_aware,
                     read_stack,
                 )
             }
@@ -244,7 +241,6 @@ where
                     regs,
                     is_first_frame,
                     is_signal_frame,
-                    signal_aware,
                     read_stack,
                 )
             }

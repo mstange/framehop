@@ -56,7 +56,7 @@ fn test_plt_cfa_expr() {
             &mut cache,
             &mut read_stack,
         );
-        assert_eq!(res, Ok(Some(0x123456)));
+        assert_eq!(res, Ok(FrameAddress::from_return_address(0x123456)));
         assert_eq!(regs.sp(), 0x38);
         assert_eq!(regs.bp(), 0x345);
     }
@@ -118,7 +118,10 @@ fn test_pthread_cfa_expr() {
         &mut cache,
         &mut read_stack,
     );
-    assert_eq!(res, Ok(Some(0x7f54b14fc000 + 0x9436)));
+    assert_eq!(
+        res,
+        Ok(FrameAddress::from_return_address(0x7f54b14fc000 + 0x9436))
+    );
     assert_eq!(regs.sp(), 0x10);
     assert_eq!(regs.bp(), 0x120);
 
@@ -128,7 +131,10 @@ fn test_pthread_cfa_expr() {
         &mut cache,
         &mut read_stack,
     );
-    assert_eq!(res, Ok(Some(0x7f54b14fc000 + 0x8c2c)));
+    assert_eq!(
+        res,
+        Ok(FrameAddress::from_return_address(0x7f54b14fc000 + 0x8c2c))
+    );
     assert_eq!(regs.sp(), 0x90);
     assert_eq!(regs.bp(), 0x120);
 
@@ -140,7 +146,7 @@ fn test_pthread_cfa_expr() {
         &mut cache,
         &mut read_stack,
     );
-    assert_eq!(res, Ok(Some(0xbe7042)));
+    assert_eq!(res, Ok(FrameAddress::from_return_address(0xbe7042)));
     assert_eq!(regs.sp(), 0x130);
     assert_eq!(regs.bp(), 0x1234);
 }
@@ -182,7 +188,7 @@ fn test_signal_trampoline_cfa_expr_with_memory_deref() {
         &mut cache,
         &mut read_stack,
     );
-    assert_eq!(res, Ok(Some(0x123456)));
+    assert_eq!(res, Ok(Some(FrameAddress::InstructionPointer(0x123456))));
     assert_eq!(regs.sp(), 0x188);
     assert_eq!(regs.bp(), 0x4567);
 }
@@ -206,20 +212,9 @@ fn test_signal_trampoline_reports_interrupted_frame() {
     stack[0x1a8 / 8] = 0x123456; // [RSP+168]: RIP
     let mut read_stack = |addr| stack.get((addr / 8) as usize).cloned().ok_or(());
 
-    // unwind_frame does not step to a lower stack pointer. It follows the frame pointer
-    // instead, which is not readable here.
+    // The step goes to the interrupted code, whose stack pointer is lower.
     let mut regs = UnwindRegsX86_64::new(0x46520, 0x100, 0x9999);
     let res = unwinder.unwind_frame(
-        FrameAddress::from_return_address(0x46520).unwrap(),
-        &mut regs,
-        &mut cache,
-        &mut read_stack,
-    );
-    assert_eq!(res, Err(Error::CouldNotReadStack(0x9999)));
-
-    // That failure is not cached for the address.
-    let mut regs = UnwindRegsX86_64::new(0x46520, 0x100, 0x9999);
-    let res = unwinder.unwind_frame_signal_aware(
         FrameAddress::from_return_address(0x46520).unwrap(),
         &mut regs,
         &mut cache,
@@ -229,7 +224,7 @@ fn test_signal_trampoline_reports_interrupted_frame() {
     assert_eq!(regs.sp(), 0x40);
     assert_eq!(regs.bp(), 0x4567);
 
-    // If the interrupted code is on the same stack, unwind_frame returns the same address.
+    // The same if the interrupted code is on the same stack.
     stack[0x1a0 / 8] = 0x1c0;
     let mut read_stack = |addr| stack.get((addr / 8) as usize).cloned().ok_or(());
     let mut regs = UnwindRegsX86_64::new(0x46520, 0x100, 0x9999);
@@ -239,7 +234,7 @@ fn test_signal_trampoline_reports_interrupted_frame() {
         &mut cache,
         &mut read_stack,
     );
-    assert_eq!(res, Ok(Some(0x123456)));
+    assert_eq!(res, Ok(Some(FrameAddress::InstructionPointer(0x123456))));
     assert_eq!(regs.sp(), 0x1c0);
     assert_eq!(regs.bp(), 0x4567);
 
@@ -249,7 +244,7 @@ fn test_signal_trampoline_reports_interrupted_frame() {
     stack[0x88 / 8] = 0xabcdef;
     let mut read_stack = |addr| stack.get((addr / 8) as usize).cloned().ok_or(());
     let mut regs = UnwindRegsX86_64::new(0x7000_0000, 0x40, 0x80);
-    let res = unwinder.unwind_frame_signal_aware(
+    let res = unwinder.unwind_frame(
         FrameAddress::from_return_address(0x7000_0000).unwrap(),
         &mut regs,
         &mut cache,
@@ -420,7 +415,7 @@ fn test_cfa_expr_with_general_purpose_register() {
         &mut cache,
         &mut read_stack,
     );
-    assert_eq!(res, Ok(Some(0x123456)));
+    assert_eq!(res, Ok(FrameAddress::from_return_address(0x123456)));
     assert_eq!(regs.sp(), 0x188);
     assert_eq!(regs.bp(), 0x4567);
 }
@@ -451,7 +446,7 @@ fn test_no_eh_frame_hdr() {
         &mut cache,
         &mut |addr| stack.get((addr / 8) as usize).cloned().ok_or(()),
     );
-    assert_eq!(res, Ok(Some(0x1234)));
+    assert_eq!(res, Ok(FrameAddress::from_return_address(0x1234)));
     assert_eq!(regs.sp(), 0x50);
     assert_eq!(regs.fp(), 0x70);
     assert_eq!(regs.lr(), 0x1234);
@@ -465,7 +460,7 @@ fn test_no_eh_frame_hdr() {
         &mut cache,
         &mut |addr| stack.get((addr / 8) as usize).cloned().ok_or(()),
     );
-    assert_eq!(res, Ok(Some(0x1234)));
+    assert_eq!(res, Ok(FrameAddress::from_return_address(0x1234)));
     assert_eq!(regs.sp(), 0x50);
     assert_eq!(regs.fp(), 0x70);
     assert_eq!(regs.lr(), 0x1234);
@@ -477,7 +472,7 @@ fn test_no_eh_frame_hdr() {
         &mut cache,
         &mut |addr| stack.get((addr / 8) as usize).cloned().ok_or(()),
     );
-    assert_eq!(res, Ok(Some(0x1234)));
+    assert_eq!(res, Ok(FrameAddress::from_return_address(0x1234)));
     assert_eq!(regs.sp(), 0x50);
     assert_eq!(regs.fp(), 0x70);
     assert_eq!(regs.lr(), 0x1234);
@@ -489,7 +484,7 @@ fn test_no_eh_frame_hdr() {
         &mut cache,
         &mut |addr| stack.get((addr / 8) as usize).cloned().ok_or(()),
     );
-    assert_eq!(res, Ok(Some(0x5b4)));
+    assert_eq!(res, Ok(FrameAddress::from_return_address(0x5b4)));
     assert_eq!(regs.sp(), 0x40);
     assert_eq!(regs.fp(), 0x40);
     assert_eq!(regs.lr(), 0x5b4);
@@ -501,7 +496,7 @@ fn test_no_eh_frame_hdr() {
         &mut cache,
         &mut |addr| stack.get((addr / 8) as usize).cloned().ok_or(()),
     );
-    assert_eq!(res, Ok(Some(0x5b4)));
+    assert_eq!(res, Ok(FrameAddress::from_return_address(0x5b4)));
     assert_eq!(regs.sp(), 0x40);
     assert_eq!(regs.fp(), 0x40);
     assert_eq!(regs.lr(), 0x5b4);
@@ -513,7 +508,7 @@ fn test_no_eh_frame_hdr() {
         &mut cache,
         &mut |addr| stack.get((addr / 8) as usize).cloned().ok_or(()),
     );
-    assert_eq!(res, Ok(Some(0x5b4)));
+    assert_eq!(res, Ok(FrameAddress::from_return_address(0x5b4)));
     assert_eq!(regs.sp(), 0x40);
     assert_eq!(regs.fp(), 0x40);
     assert_eq!(regs.lr(), 0x5b4);
@@ -523,7 +518,7 @@ fn test_no_eh_frame_hdr() {
         &mut cache,
         &mut |addr| stack.get((addr / 8) as usize).cloned().ok_or(()),
     );
-    assert_eq!(res, Ok(Some(0x1234)));
+    assert_eq!(res, Ok(FrameAddress::from_return_address(0x1234)));
     assert_eq!(regs.sp(), 0x50);
     assert_eq!(regs.fp(), 0x70);
     assert_eq!(regs.lr(), 0x1234);
@@ -535,7 +530,7 @@ fn test_no_eh_frame_hdr() {
         &mut cache,
         &mut |addr| stack.get((addr / 8) as usize).cloned().ok_or(()),
     );
-    assert_eq!(res, Ok(Some(0x1234)));
+    assert_eq!(res, Ok(FrameAddress::from_return_address(0x1234)));
     assert_eq!(regs.sp(), 0x50);
     assert_eq!(regs.fp(), 0x70);
     assert_eq!(regs.lr(), 0x1234);
@@ -598,7 +593,7 @@ fn test_epilogue_bp_already_popped() {
         &mut cache,
         &mut read_stack,
     );
-    assert_eq!(res, Ok(Some(0x123456)));
+    assert_eq!(res, Ok(FrameAddress::from_return_address(0x123456)));
     assert_eq!(regs.sp(), 0x338);
     assert_eq!(regs.bp(), 0x348);
 }
@@ -653,7 +648,7 @@ fn test_libc_syscall_no_fde() {
         &mut cache,
         &mut read_stack,
     );
-    assert_eq!(res, Ok(Some(0x123456)));
+    assert_eq!(res, Ok(FrameAddress::from_return_address(0x123456)));
     assert_eq!(regs.sp(), 0x338);
     assert_eq!(regs.bp(), 0x348);
 }
