@@ -12,7 +12,7 @@ pub struct RuleCache<R: UnwindRule> {
 impl<R: UnwindRule> RuleCache<R> {
     pub fn new() -> Self {
         Self {
-            // Box::new would build the 384 KiB array on the stack first in debug builds.
+            // Box::new would build the array, 384 KiB or more, on the stack first in debug builds.
             entries: alloc::vec![None; CACHE_ENTRY_COUNT]
                 .into_boxed_slice()
                 .try_into()
@@ -126,7 +126,8 @@ impl CacheStats {
 
 #[cfg(test)]
 mod tests {
-    use crate::{aarch64::UnwindRuleAarch64, x86_64::UnwindRuleX86_64};
+    use crate::aarch64::unwind_rule::UnwindRuleAarch64;
+    use crate::x86_64::unwind_rule::UnwindRuleX86_64;
 
     use super::*;
 
