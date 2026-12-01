@@ -256,13 +256,21 @@ impl<U: Unwinder, F: FnMut(u64) -> Result<u64, ()>> FallibleIterator
 /// A key is never reused, because a cache can outlive any number of modules, and a
 /// reused key could make it apply a rule from an old module. When the counter runs
 /// out, creating a module panics instead. Targets without 64-bit atomics use a
-/// 32-bit counter.
+/// 32-bit counter. Keys stay below [`FIRST_FRAME_KEY_BIT`].
 #[cfg(target_has_atomic = "64")]
 type CacheKeyCounter = core::sync::atomic::AtomicU64;
 #[cfg(not(target_has_atomic = "64"))]
 type CacheKeyCounter = core::sync::atomic::AtomicU32;
 
 static GLOBAL_MODULE_CACHE_KEYS: CacheKeyCounter = CacheKeyCounter::new(0);
+
+/// Set in the cache key of rules for the first frame. The rule for an address can
+/// depend on whether it is the first frame, for example because the first frame can be
+/// in a prologue or epilogue. Without this bit, an instruction pointer and a return
+/// address could share a rule if the return address minus one, the lookup address,
+/// equals the instruction pointer. Real code makes that impossible, but a bogus
+/// return address from a corrupted stack can do it.
+const FIRST_FRAME_KEY_BIT: u64 = 1 << 63;
 
 fn next_global_module_cache_key() -> u64 {
     next_module_cache_key(&GLOBAL_MODULE_CACHE_KEYS)
@@ -273,6 +281,10 @@ fn next_global_module_cache_key() -> u64 {
 fn next_module_cache_key(counter: &CacheKeyCounter) -> u64 {
     let mut key = counter.load(Ordering::Relaxed);
     loop {
+        assert!(
+            u64::from(key) < FIRST_FRAME_KEY_BIT,
+            "module cache keys exhausted"
+        );
         let next = key.checked_add(1).expect("module cache keys exhausted");
         match counter.compare_exchange_weak(key, next, Ordering::Relaxed, Ordering::Relaxed) {
             Ok(_) => return key.into(),
@@ -435,7 +447,8 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
         };
         // Rules for addresses in a module only depend on that module, so they are cached
         // under the module's key and shared by all unwinders which have this module.
-        let cache_handle = match cache.rule_cache.lookup(lookup_address, module.cache_key) {
+        let cache_key = module.cache_key | (u64::from(is_first_frame) * FIRST_FRAME_KEY_BIT);
+        let cache_handle = match cache.rule_cache.lookup(lookup_address, cache_key) {
             CacheResult::Hit(unwind_rule) => {
                 return unwind_rule.exec(&cache.rule_table, is_first_frame, regs, read_stack);
             }
@@ -1073,10 +1086,10 @@ mod cache_key_counter_tests {
     #[cfg(target_has_atomic = "64")]
     #[test]
     fn exhausted_cache_key_is_never_reused() {
-        let counter = CacheKeyCounter::new(u64::MAX - 1);
-        assert_eq!(next_module_cache_key(&counter), u64::MAX - 1);
+        let counter = CacheKeyCounter::new(FIRST_FRAME_KEY_BIT - 1);
+        assert_eq!(next_module_cache_key(&counter), FIRST_FRAME_KEY_BIT - 1);
         assert!(std::panic::catch_unwind(|| next_module_cache_key(&counter)).is_err());
-        assert_eq!(counter.load(Ordering::Relaxed), u64::MAX);
+        assert_eq!(counter.load(Ordering::Relaxed), FIRST_FRAME_KEY_BIT);
         assert!(std::panic::catch_unwind(|| next_module_cache_key(&counter)).is_err());
     }
 }
@@ -1158,6 +1171,29 @@ mod cache_key_tests {
         assert_eq!(unwind(&a, &mut cache, 0x5000), (0, 0));
         assert_eq!(unwind(&a, &mut cache, 0x5000), (1, 0));
         assert_eq!(cache.stats().total(), 2);
+    }
+
+    #[test]
+    fn first_frames_and_return_addresses_do_not_share_rules() {
+        let a = unwinder(&[&module(0x1000)]);
+        let mut cache = CacheAarch64::new();
+        let mut step = |address: FrameAddress| {
+            let mut read_stack = |_| Err(());
+            let mut regs = UnwindRegsAarch64::new(0x1234, 0x100, 0x200);
+            let _ = a.unwind_frame(address, &mut regs, &mut cache, &mut read_stack);
+            let stats = cache.stats();
+            (stats.hits(), stats.miss_wrong_modules_count)
+        };
+        // Both have the lookup address 0x1100.
+        let pc = FrameAddress::from_instruction_pointer(0x1100);
+        let return_address = FrameAddress::from_return_address(0x1101).unwrap();
+        assert_eq!(pc.address_for_lookup(), return_address.address_for_lookup());
+
+        assert_eq!(step(pc), (0, 0));
+        assert_eq!(step(return_address), (0, 1));
+        assert_eq!(step(return_address), (1, 1));
+        assert_eq!(step(pc), (1, 2));
+        assert_eq!(step(pc), (2, 2));
     }
 }
 
