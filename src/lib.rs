@@ -10,7 +10,7 @@
 //!
 //!  - Live unwinding of a remote process. This is how [`samply`](https://github.com/mstange/samply/) uses it.
 //!  - Offline unwinding from saved registers and stack bytes, even on a different machine, a different OS, or a different CPU architecture.
-//!  - Live unwinding inside the same process. This is currently unproven, but should work as long as you can do heap allocation before sampling, in order to allocate a cache and to update the list of modules. The actual unwinding does not require any heap allocation and should work even inside a signal handler, as long as you use `MustNotAllocateDuringUnwind`.
+//!  - Live unwinding inside the same process. Allocate the cache and update the list of modules outside of the code that samples. The actual unwinding does not require any heap allocation and works even inside a signal handler, as long as you use `MustNotAllocateDuringUnwind`. If other threads load and unload code while you unwind, you can keep the modules in your own data structure, for example one that you update without blocking the unwinding threads, and unwind each frame with [`Unwinder::unwind_frame_with_module`].
 //!
 //! As a user of framehop, your responsibilities are the following:
 //!
@@ -33,16 +33,15 @@
 //!  - It generates binary search indexes for unwind information formats which don't have them. Specifically, for `.debug_frame` and for `.eh_frame` without `.eh_frame_hdr`.
 //!  - It does a reasonable job of detecting the end of the stack, so that you can differentiate between properly terminated stacks and prematurely truncated stacks.
 //!
-//! Framehop is not suitable for debuggers or to implement exception handling. Debuggers usually need to recover all register values for every frame whereas framehop only cares about return addresses. And exception handling needs the ability to call destructors, which is also a non-goal for framehop.
+//! Framehop is not suitable for debuggers or to implement exception handling. Debuggers usually need to recover all register values for every frame whereas framehop only recovers the few registers it needs to find the callers. And exception handling needs the ability to call destructors, which is also a non-goal for framehop.
 //!
 //! ## Speed
 //!
 //! Framehop achieves high speed in the following ways:
 //!
-//!  1. It only recovers registers which are needed for computing return addresses. On x86_64 that's usually `rip`, `rsp` and `rbp`, and on aarch64 that's `lr`, `sp` and `fp`. x86_64 callers can also provide the other general-purpose registers for uncommon DWARF CFI expressions. On aarch64, framehop also tracks the callee-saved registers x19 - x28, for code whose CFI refers to them, such as the Android ART interpreter; see [`UnwindRegsAarch64`](aarch64::UnwindRegsAarch64).
-//!  2. It uses zero-copy parsing wherever possible. For example, the bytes in `__unwind_info` are only accessed during unwinding, and the binary search happens right inside the original `__unwind_info` memory. For DWARF unwinding, framehop uses the excellent [`gimli` crate](https://github.com/gimli-rs/gimli/), which was written with performance in mind.
-//!  3. It uses binary search to find the correct unwind rule in all supported unwind information formats. For formats without an built-in index, it creates an index when the module is added.
-//!  4. It caches unwind rules based on address. In practice, the 16381-slot cache achieves a hit rate of around 85% on a system-wide profile of Firefox starting up on Android, with one cache shared by all processes. When profiling simpler applications, the hit rate is likely much higher.
+//!  1. It uses zero-copy parsing wherever possible. For example, the bytes in `__unwind_info` are only accessed during unwinding, and the binary search happens right inside the original `__unwind_info` memory. For DWARF unwinding, framehop uses the excellent [`gimli` crate](https://github.com/gimli-rs/gimli/), which was written with performance in mind.
+//!  2. It uses binary search to find the correct unwind rule in all supported unwind information formats. For formats without an built-in index, it creates an index when the module is added.
+//!  3. It caches unwind rules based on address. In practice, the 16381-slot cache achieves a hit rate of around 85% on a system-wide profile of Firefox starting up on Android, with one cache shared by all processes. When profiling simpler applications, the hit rate is likely much higher.
 //!
 //! Furthermore, adding a module is fast too because framehop only does minimal up-front parsing and processing - really, the only thing it does is to create the index of FDE offsets for `.eh_frame` / `.debug_frame`.
 //!

@@ -2,6 +2,13 @@ use core::fmt::Debug;
 
 use crate::display_utils::HexNum;
 
+/// The register values for unwinding on x86_64.
+///
+/// Unwinding needs `rip`, `rsp` and `rbp`, which [`UnwindRegsX86_64::new`] takes. You can
+/// also supply the other general-purpose registers with [`UnwindRegsX86_64::set`], for
+/// the uncommon DWARF CFI expressions that read them. These values only describe the
+/// frame they were sampled in: after each step to the caller, a register other than
+/// `rsp` and `rbp` stays set only if the unwind information restored it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct UnwindRegsX86_64 {
     ip: u64,
