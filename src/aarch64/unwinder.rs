@@ -63,4 +63,23 @@ impl<D: Deref<Target = [u8]>, P: AllocationPolicy> Unwinder for UnwinderAarch64<
     {
         self.0.unwind_frame(address, regs, &mut cache.0, read_stack)
     }
+
+    fn unwind_frame_with_module<F>(
+        module: Option<&Module<D>>,
+        address: FrameAddress,
+        regs: &mut UnwindRegsAarch64,
+        cache: &mut CacheAarch64<P>,
+        read_stack: &mut F,
+    ) -> Result<Option<u64>, Error>
+    where
+        F: FnMut(u64) -> Result<u64, ()>,
+    {
+        UnwinderInternal::<D, ArchAarch64, P>::unwind_frame_with_module(
+            module,
+            address,
+            regs,
+            &mut cache.0,
+            read_stack,
+        )
+    }
 }

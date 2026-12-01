@@ -72,6 +72,33 @@ pub trait Unwinder: Clone {
     where
         F: FnMut(u64) -> Result<u64, ()>;
 
+    /// Unwind a single frame with a module that the caller has looked up, without an
+    /// unwinder instance.
+    ///
+    /// This is for callers that keep their own module list instead of adding modules
+    /// to an unwinder. For example, a profiler that unwinds in a signal handler while
+    /// other threads load and unload code can keep its modules in a data structure
+    /// that it can update without blocking or copying the whole list.
+    ///
+    /// `module` must be the module that contains `address.address_for_lookup()`, or
+    /// `None` if no module contains it. If the address is outside of the given module,
+    /// the module is ignored. Without a module, the fallback rule is used, which on
+    /// both architectures unwinds using the frame pointer.
+    ///
+    /// Rules for addresses in a module are cached under that module's key. Clones of
+    /// a module share the key, so one cache can be used with this method and with
+    /// [`unwind_frame`](Unwinder::unwind_frame) on any unwinder. The fallback rule is
+    /// not cached.
+    fn unwind_frame_with_module<F>(
+        module: Option<&Self::Module>,
+        address: FrameAddress,
+        regs: &mut Self::UnwindRegs,
+        cache: &mut Self::Cache,
+        read_stack: &mut F,
+    ) -> Result<Option<u64>, Error>
+    where
+        F: FnMut(u64) -> Result<u64, ()>;
+
     /// Return an iterator that unwinds frame by frame until the end of the stack is found.
     fn iter_frames<'u, 'c, 'r, F>(
         &'u self,
@@ -344,62 +371,96 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
         self.modules.last().map_or(0, |m| m.avma_range.end)
     }
 
-    fn find_module_for_address(&self, address: u64) -> Option<(usize, u32)> {
-        let (module_index, module) = match self
+    fn find_module_for_address(&self, address: u64) -> Option<(&Module<D>, u32)> {
+        let module = match self
             .modules
             .binary_search_by_key(&address, |m| m.avma_range.start)
         {
-            Ok(i) => (i, &self.modules[i]),
+            Ok(i) => &self.modules[i],
             Err(insertion_index) => {
                 if insertion_index == 0 {
                     // address is before first known module
                     return None;
                 }
-                let i = insertion_index - 1;
-                let module = &self.modules[i];
-                if module.avma_range.end <= address {
-                    // address is after this module
-                    return None;
-                }
-                (i, module)
+                &self.modules[insertion_index - 1]
             }
         };
-        if address < module.base_avma {
-            // Invalid base address
-            return None;
-        }
-        let relative_address = u32::try_from(address - module.base_avma).ok()?;
-        Some((module_index, relative_address))
+        Some((module, module.relative_address(address)?))
     }
 
-    fn with_cache<F, G>(
+    pub fn unwind_frame<F>(
         &self,
         address: FrameAddress,
         regs: &mut A::UnwindRegs,
         cache: &mut Cache<A::UnwindRule, P>,
         read_stack: &mut F,
-        callback: G,
     ) -> Result<Option<u64>, Error>
     where
         F: FnMut(u64) -> Result<u64, ()>,
-        G: FnOnce(
-            &Module<D>,
-            FrameAddress,
-            u32,
-            &mut A::UnwindRegs,
-            &mut Cache<A::UnwindRule, P>,
-            &mut F,
-        ) -> Result<UnwindResult<A::UnwindRule>, UnwinderError>,
+    {
+        let module = self.find_module_for_address(address.address_for_lookup());
+        // Rules for addresses outside all modules depend on the whole set of modules.
+        Self::unwind_frame_in_module(
+            module,
+            self.modules_generation,
+            address,
+            regs,
+            cache,
+            read_stack,
+        )
+    }
+
+    pub fn unwind_frame_with_module<F>(
+        module: Option<&Module<D>>,
+        address: FrameAddress,
+        regs: &mut A::UnwindRegs,
+        cache: &mut Cache<A::UnwindRule, P>,
+        read_stack: &mut F,
+    ) -> Result<Option<u64>, Error>
+    where
+        F: FnMut(u64) -> Result<u64, ()>,
+    {
+        let lookup_address = address.address_for_lookup();
+        match module.and_then(|m| Some((m, m.relative_address(lookup_address)?))) {
+            Some(module) => {
+                // The key does not matter, because a module is found.
+                Self::unwind_frame_in_module(Some(module), 0, address, regs, cache, read_stack)
+            }
+            None => {
+                // There is no unwinder generation that we could cache the fallback rule
+                // under. It costs nothing to compute, so don't cache it.
+                let is_first_frame = !address.is_return_address();
+                A::UnwindRule::fallback_rule().exec(
+                    &cache.rule_table,
+                    is_first_frame,
+                    regs,
+                    read_stack,
+                )
+            }
+        }
+    }
+
+    /// Unwinds with `module`, the module that contains `address` and the relative lookup
+    /// address in it. If `module` is `None`, the fallback rule is cached under
+    /// `no_module_cache_key`.
+    fn unwind_frame_in_module<F>(
+        module: Option<(&Module<D>, u32)>,
+        no_module_cache_key: u64,
+        address: FrameAddress,
+        regs: &mut A::UnwindRegs,
+        cache: &mut Cache<A::UnwindRule, P>,
+        read_stack: &mut F,
+    ) -> Result<Option<u64>, Error>
+    where
+        F: FnMut(u64) -> Result<u64, ()>,
     {
         let lookup_address = address.address_for_lookup();
         let is_first_frame = !address.is_return_address();
         // Rules for addresses in a module only depend on that module, so they are cached
         // under the module's key and shared by all unwinders which have this module.
-        // Rules for other addresses depend on the whole set of modules.
-        let module = self.find_module_for_address(lookup_address);
         let cache_key = match module {
-            Some((module_index, _)) => self.modules[module_index].cache_key,
-            None => self.modules_generation,
+            Some((module, _)) => module.cache_key,
+            None => no_module_cache_key,
         };
         let cache_handle = match cache.rule_cache.lookup(lookup_address, cache_key) {
             CacheResult::Hit(unwind_rule) => {
@@ -410,9 +471,8 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
 
         let unwind_rule = match module {
             None => A::UnwindRule::fallback_rule(),
-            Some((module_index, relative_lookup_address)) => {
-                let module = &self.modules[module_index];
-                match callback(
+            Some((module, relative_lookup_address)) => {
+                match Self::unwind_frame_impl(
                     module,
                     address,
                     relative_lookup_address,
@@ -434,19 +494,6 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
         };
         cache.rule_cache.insert(cache_handle, unwind_rule);
         unwind_rule.exec(&cache.rule_table, is_first_frame, regs, read_stack)
-    }
-
-    pub fn unwind_frame<F>(
-        &self,
-        address: FrameAddress,
-        regs: &mut A::UnwindRegs,
-        cache: &mut Cache<A::UnwindRule, P>,
-        read_stack: &mut F,
-    ) -> Result<Option<u64>, Error>
-    where
-        F: FnMut(u64) -> Result<u64, ()>,
-    {
-        self.with_cache(address, regs, cache, read_stack, Self::unwind_frame_impl)
     }
 
     fn unwind_frame_impl<F>(
@@ -1035,6 +1082,15 @@ impl<D: Deref<Target = [u8]>> Module<D> {
     pub fn name(&self) -> &str {
         &self.name
     }
+
+    /// The address relative to `base_avma`, if `address` is in this module.
+    fn relative_address(&self, address: u64) -> Option<u32> {
+        if !self.avma_range.contains(&address) {
+            return None;
+        }
+        // Fails for an invalid base address.
+        u32::try_from(address.checked_sub(self.base_avma)?).ok()
+    }
 }
 
 #[cfg(test)]
@@ -1137,5 +1193,123 @@ mod cache_key_tests {
         // Adding a module may change the rule for an address outside of all modules.
         a.add_module(module(0x5000));
         assert_eq!(unwind(&a, &mut cache, 0x5000), (0, 1));
+    }
+}
+
+#[cfg(test)]
+mod unwind_frame_with_module_tests {
+    use super::*;
+    use crate::aarch64::{CacheAarch64, UnwindRegsAarch64, UnwinderAarch64};
+    use crate::rule_cache::CacheStats;
+
+    type Unw = UnwinderAarch64<Vec<u8>>;
+
+    fn module(start: u64) -> Module<Vec<u8>> {
+        Module::new(
+            "lib".into(),
+            start..start + 0x1000,
+            start,
+            ExplicitModuleSectionInfo::default(),
+        )
+    }
+
+    /// The result of unwinding a return address, the caller's lr and the cache stats.
+    type Outcome = (Result<Option<u64>, Error>, u64, CacheStats);
+
+    fn unwind(
+        cache: &mut CacheAarch64,
+        f: impl FnOnce(
+            FrameAddress,
+            &mut UnwindRegsAarch64,
+            &mut CacheAarch64,
+            &mut dyn FnMut(u64) -> Result<u64, ()>,
+        ) -> Result<Option<u64>, Error>,
+        return_address: u64,
+    ) -> Outcome {
+        // A frame record at 0x1000 that points to the caller's frame record at 0x2000
+        // and holds the return address 0x5678.
+        let mut read_stack = |addr| match addr {
+            0x1000 => Ok(0x2000),
+            0x1008 => Ok(0x5678),
+            _ => Err(()),
+        };
+        let mut regs = UnwindRegsAarch64::new(0x1234, 0x1000, 0x1000);
+        let address = FrameAddress::from_return_address(return_address).unwrap();
+        let result = f(address, &mut regs, cache, &mut read_stack);
+        (result, regs.lr(), cache.stats())
+    }
+
+    fn with_unwinder(unw: &Unw, cache: &mut CacheAarch64, return_address: u64) -> Outcome {
+        unwind(
+            cache,
+            |address, regs, cache, read_stack| {
+                unw.unwind_frame(address, regs, cache, &mut |a| read_stack(a))
+            },
+            return_address,
+        )
+    }
+
+    fn with_module(
+        module: Option<&Module<Vec<u8>>>,
+        cache: &mut CacheAarch64,
+        return_address: u64,
+    ) -> Outcome {
+        unwind(
+            cache,
+            |address, regs, cache, read_stack| {
+                Unw::unwind_frame_with_module(module, address, regs, cache, &mut |a| read_stack(a))
+            },
+            return_address,
+        )
+    }
+
+    #[test]
+    fn matches_unwinding_with_an_unwinder() {
+        let lib = module(0x8000);
+        let mut unw = Unw::new();
+        unw.add_module(lib.clone());
+        for return_address in [0x8100, 0x3000] {
+            let module = Some(&lib).filter(|m| m.avma_range.contains(&(return_address - 1)));
+            let expected = with_unwinder(&unw, &mut CacheAarch64::new(), return_address);
+            let actual = with_module(module, &mut CacheAarch64::new(), return_address);
+            assert_eq!(actual.0, expected.0);
+            assert_eq!(actual.1, expected.1);
+        }
+    }
+
+    #[test]
+    fn shares_cached_rules_with_unwinders() {
+        let lib = module(0x8000);
+        let mut unw = Unw::new();
+        unw.add_module(lib.clone());
+        let mut cache = CacheAarch64::new();
+
+        let (_, _, stats) = with_module(Some(&lib), &mut cache, 0x8100);
+        assert_eq!((stats.hits(), stats.misses()), (0, 1));
+        let (_, _, stats) = with_unwinder(&unw, &mut cache, 0x8100);
+        assert_eq!((stats.hits(), stats.misses()), (1, 1));
+        let (_, _, stats) = with_module(Some(&lib.clone()), &mut cache, 0x8100);
+        assert_eq!((stats.hits(), stats.misses()), (2, 1));
+        // A module created separately has its own rules, even with the same addresses.
+        let (_, _, stats) = with_module(Some(&module(0x8000)), &mut cache, 0x8100);
+        assert_eq!((stats.hits(), stats.misses()), (2, 2));
+    }
+
+    #[test]
+    fn does_not_cache_the_fallback_rule() {
+        let lib = module(0x8000);
+        let mut cache = CacheAarch64::new();
+        let (result, _, stats) = with_module(None, &mut cache, 0x3000);
+        assert_eq!(result, Ok(Some(0x5678)));
+        assert_eq!(stats.total(), 0);
+        // A module that doesn't contain the address is ignored.
+        let (result, _, stats) = with_module(Some(&lib), &mut cache, 0x3000);
+        assert_eq!(result, Ok(Some(0x5678)));
+        assert_eq!(stats.total(), 0);
+        // The lookup address of a return address is one byte before it.
+        let (_, _, stats) = with_module(Some(&lib), &mut cache, 0x8000);
+        assert_eq!(stats.total(), 0);
+        let (_, _, stats) = with_module(Some(&lib), &mut cache, 0x8001);
+        assert_eq!(stats.total(), 1);
     }
 }
