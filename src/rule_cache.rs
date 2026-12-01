@@ -12,7 +12,7 @@ pub struct RuleCache<R: UnwindRule> {
 impl<R: UnwindRule> RuleCache<R> {
     pub fn new() -> Self {
         Self {
-            // Box::new would build the 384 KiB array on the stack first in debug builds.
+            // Box::new would build the array on the stack first in debug builds.
             entries: alloc::vec![None; CACHE_ENTRY_COUNT]
                 .into_boxed_slice()
                 .try_into()
@@ -21,11 +21,26 @@ impl<R: UnwindRule> RuleCache<R> {
         }
     }
 
-    /// `key` is the module's cache key, or the unwinder's modules generation for
-    /// addresses outside of all modules.
-    pub fn lookup(&mut self, address: u64, key: u64) -> CacheResult<R> {
-        let slot = (address % (CACHE_ENTRY_COUNT as u64)) as u16;
+    /// The rule for `address` if it was stored or found by an unwinder with this
+    /// modules generation. Such an unwinder has the same modules, so the key of the
+    /// rule is the one that `lookup` would be called with.
+    pub fn lookup_in_generation(&mut self, address: u64, generation: u64) -> Option<R> {
+        let slot = address % (CACHE_ENTRY_COUNT as u64);
         match &self.entries[slot as usize] {
+            Some(entry) if entry.address == address && entry.generation == generation => {
+                self.stats.hit_count += 1;
+                Some(entry.unwind_rule)
+            }
+            _ => None,
+        }
+    }
+
+    /// `key` is the module's cache key, or the unwinder's modules generation for
+    /// addresses outside of all modules. `generation` is the unwinder's modules
+    /// generation.
+    pub fn lookup(&mut self, address: u64, key: u64, generation: u64) -> CacheResult<R> {
+        let slot = (address % (CACHE_ENTRY_COUNT as u64)) as u16;
+        match &mut self.entries[slot as usize] {
             None => {
                 self.stats.miss_empty_slot_count += 1;
             }
@@ -33,6 +48,7 @@ impl<R: UnwindRule> RuleCache<R> {
                 if entry.key == key {
                     if entry.address == address {
                         self.stats.hit_count += 1;
+                        entry.generation = generation;
                         return CacheResult::Hit(entry.unwind_rule);
                     } else {
                         self.stats.miss_wrong_address_count += 1;
@@ -42,14 +58,25 @@ impl<R: UnwindRule> RuleCache<R> {
                 }
             }
         }
-        CacheResult::Miss(CacheHandle { slot, address, key })
+        CacheResult::Miss(CacheHandle {
+            slot,
+            address,
+            key,
+            generation,
+        })
     }
 
     pub fn insert(&mut self, handle: CacheHandle, unwind_rule: R) {
-        let CacheHandle { slot, address, key } = handle;
+        let CacheHandle {
+            slot,
+            address,
+            key,
+            generation,
+        } = handle;
         self.entries[slot as usize] = Some(CacheEntry {
             address,
             key,
+            generation,
             unwind_rule,
         });
     }
@@ -69,6 +96,7 @@ pub struct CacheHandle {
     slot: u16,
     address: u64,
     key: u64,
+    generation: u64,
 }
 
 const _: () = assert!(
@@ -80,6 +108,8 @@ const _: () = assert!(
 struct CacheEntry<R: UnwindRule> {
     address: u64,
     key: u64,
+    /// The modules generation of the last unwinder that stored or found this rule.
+    generation: u64,
     unwind_rule: R,
 }
 
@@ -135,11 +165,29 @@ mod tests {
     fn test_cache_entry_size() {
         assert_eq!(
             core::mem::size_of::<Option<CacheEntry<UnwindRuleX86_64>>>(),
-            24
+            32
         );
         assert_eq!(
             core::mem::size_of::<Option<CacheEntry<UnwindRuleAarch64>>>(),
-            32
+            40
         );
+    }
+
+    #[test]
+    fn rules_are_found_by_generation_or_by_key() {
+        let mut cache = RuleCache::<UnwindRuleX86_64>::new();
+        match cache.lookup(0x1234, 7, 1) {
+            CacheResult::Miss(handle) => cache.insert(handle, UnwindRuleX86_64::fallback_rule()),
+            CacheResult::Hit(_) => panic!(),
+        }
+        assert!(cache.lookup_in_generation(0x1234, 1).is_some());
+        assert!(cache.lookup_in_generation(0x1234, 2).is_none());
+        let same_slot = 0x1234 + CACHE_ENTRY_COUNT as u64;
+        assert!(cache.lookup_in_generation(same_slot, 1).is_none());
+        // Finding the rule by its key remembers the generation.
+        assert!(matches!(cache.lookup(0x1234, 7, 2), CacheResult::Hit(_)));
+        assert!(cache.lookup_in_generation(0x1234, 2).is_some());
+        assert!(cache.lookup_in_generation(0x1234, 1).is_none());
+        assert_eq!((cache.stats().hits(), cache.stats().misses()), (3, 1));
     }
 }

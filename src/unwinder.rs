@@ -324,8 +324,9 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
             Ok(i) => i, // unexpected
             Err(i) => i,
         };
-        self.modules.insert(insertion_index, module);
+        // Before the change, so that the list never changes under a generation.
         self.modules_generation = next_global_modules_generation();
+        self.modules.insert(insertion_index, module);
     }
 
     pub fn remove_module(&mut self, module_address_range_start: u64) {
@@ -335,8 +336,8 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
                 module.avma_range.start
             })
         {
-            self.modules.remove(index);
             self.modules_generation = next_global_modules_generation();
+            self.modules.remove(index);
         };
     }
 
@@ -393,15 +394,27 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
     {
         let lookup_address = address.address_for_lookup();
         let is_first_frame = !address.is_return_address();
+        let generation = self.modules_generation;
+        // A rule that an unwinder with these modules stored or found needs no module
+        // lookup.
+        if let Some(unwind_rule) = cache
+            .rule_cache
+            .lookup_in_generation(lookup_address, generation)
+        {
+            return unwind_rule.exec(&cache.rule_table, is_first_frame, regs, read_stack);
+        }
         // Rules for addresses in a module only depend on that module, so they are cached
         // under the module's key and shared by all unwinders which have this module.
         // Rules for other addresses depend on the whole set of modules.
         let module = self.find_module_for_address(lookup_address);
         let cache_key = match module {
             Some((module_index, _)) => self.modules[module_index].cache_key,
-            None => self.modules_generation,
+            None => generation,
         };
-        let cache_handle = match cache.rule_cache.lookup(lookup_address, cache_key) {
+        let cache_handle = match cache
+            .rule_cache
+            .lookup(lookup_address, cache_key, generation)
+        {
             CacheResult::Hit(unwind_rule) => {
                 return unwind_rule.exec(&cache.rule_table, is_first_frame, regs, read_stack);
             }
@@ -1084,8 +1097,8 @@ mod cache_key_tests {
 
     /// Unwinds one frame at `pc` and returns the change in (hits, misses because of
     /// another module).
-    fn unwind(
-        unwinder: &UnwinderAarch64<Vec<u8>>,
+    fn unwind<D: Deref<Target = [u8]>>(
+        unwinder: &UnwinderAarch64<D>,
         cache: &mut CacheAarch64,
         pc: u64,
     ) -> (u64, u64) {
@@ -1137,5 +1150,60 @@ mod cache_key_tests {
         // Adding a module may change the rule for an address outside of all modules.
         a.add_module(module(0x5000));
         assert_eq!(unwind(&a, &mut cache, 0x5000), (0, 1));
+    }
+
+    #[test]
+    fn rules_are_not_reused_after_the_module_at_an_address_changes() {
+        let mut a = unwinder(&[&module(0x1000)]);
+        let mut cache = CacheAarch64::new();
+
+        assert_eq!(unwind(&a, &mut cache, 0x1100), (0, 0));
+        assert_eq!(unwind(&a, &mut cache, 0x1100), (1, 0));
+        a.remove_module(0x1000);
+        assert_eq!(unwind(&a, &mut cache, 0x1100), (0, 1));
+        assert_eq!(unwind(&a, &mut cache, 0x1100), (1, 0));
+        a.add_module(module(0x1000));
+        assert_eq!(unwind(&a, &mut cache, 0x1100), (0, 1));
+        assert_eq!(unwind(&a, &mut cache, 0x1100), (1, 0));
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn rules_are_not_reused_after_remove_module_panics() {
+        #[derive(Default)]
+        struct PanicsOnDrop(Vec<u8>);
+
+        impl Deref for PanicsOnDrop {
+            type Target = [u8];
+            fn deref(&self) -> &[u8] {
+                &self.0
+            }
+        }
+
+        impl Drop for PanicsOnDrop {
+            fn drop(&mut self) {
+                panic!("dropped");
+            }
+        }
+
+        let section_info = ExplicitModuleSectionInfo {
+            debug_frame: Some(PanicsOnDrop::default()),
+            ..Default::default()
+        };
+        let mut a = UnwinderAarch64::new();
+        a.add_module(Module::new(
+            "lib".into(),
+            0x1000..0x2000,
+            0x1000,
+            section_info,
+        ));
+        let mut cache = CacheAarch64::new();
+
+        assert_eq!(unwind(&a, &mut cache, 0x1100), (0, 0));
+        assert_eq!(unwind(&a, &mut cache, 0x1100), (1, 0));
+        // The module is gone although dropping it panicked.
+        let removal = std::panic::AssertUnwindSafe(|| a.remove_module(0x1000));
+        assert!(std::panic::catch_unwind(removal).is_err());
+        assert_eq!(unwind(&a, &mut cache, 0x1100), (0, 1));
     }
 }
