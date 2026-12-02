@@ -19,23 +19,23 @@ impl DwarfUnwindRegs for UnwindRegsX86_64 {
     fn get(&self, register: Register) -> Option<u64> {
         match register {
             X86_64::RA => Some(self.ip()),
-            X86_64::RAX => self.get_if_set(Reg::RAX),
-            X86_64::RDX => self.get_if_set(Reg::RDX),
-            X86_64::RCX => self.get_if_set(Reg::RCX),
-            X86_64::RBX => self.get_if_set(Reg::RBX),
-            X86_64::RSI => self.get_if_set(Reg::RSI),
-            X86_64::RDI => self.get_if_set(Reg::RDI),
+            X86_64::RAX => self.get(Reg::RAX),
+            X86_64::RDX => self.get(Reg::RDX),
+            X86_64::RCX => self.get(Reg::RCX),
+            X86_64::RBX => self.get(Reg::RBX),
+            X86_64::RSI => self.get(Reg::RSI),
+            X86_64::RDI => self.get(Reg::RDI),
             // RSP/RBP are always populated by `UnwindRegsX86_64::new`.
             X86_64::RSP => Some(self.sp()),
             X86_64::RBP => Some(self.bp()),
-            X86_64::R8 => self.get_if_set(Reg::R8),
-            X86_64::R9 => self.get_if_set(Reg::R9),
-            X86_64::R10 => self.get_if_set(Reg::R10),
-            X86_64::R11 => self.get_if_set(Reg::R11),
-            X86_64::R12 => self.get_if_set(Reg::R12),
-            X86_64::R13 => self.get_if_set(Reg::R13),
-            X86_64::R14 => self.get_if_set(Reg::R14),
-            X86_64::R15 => self.get_if_set(Reg::R15),
+            X86_64::R8 => self.get(Reg::R8),
+            X86_64::R9 => self.get(Reg::R9),
+            X86_64::R10 => self.get(Reg::R10),
+            X86_64::R11 => self.get(Reg::R11),
+            X86_64::R12 => self.get(Reg::R12),
+            X86_64::R13 => self.get(Reg::R13),
+            X86_64::R14 => self.get(Reg::R14),
+            X86_64::R15 => self.get(Reg::R15),
             _ => None,
         }
     }
@@ -193,7 +193,7 @@ where
 
     let mut new = UnwindRegsX86_64::new(ip, sp, bp);
     for (register, reg) in SIGNAL_FRAME_REGISTERS {
-        if let Some(value) = eval(unwind_info.register(register), old.get_if_set(reg)) {
+        if let Some(value) = eval(unwind_info.register(register), old.get(reg)) {
             new.set(reg, value);
         }
     }

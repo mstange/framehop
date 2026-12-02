@@ -366,10 +366,10 @@ mod test {
             UnwindRuleX86_64::OffsetSp { sp_offset_by_8: 1 }.exec(true, &mut regs, &mut read_stack);
 
         assert_eq!(res, Ok(Some(0x100200)));
-        assert_eq!(regs.get_if_set(Reg::RAX), None);
-        assert_eq!(regs.get_if_set(Reg::RBX), None);
-        assert_eq!(regs.get_if_set(Reg::RSP), Some(8));
-        assert_eq!(regs.get_if_set(Reg::RBP), Some(0x20));
+        assert_eq!(regs.get(Reg::RAX), None);
+        assert_eq!(regs.get(Reg::RBX), None);
+        assert_eq!(regs.get(Reg::RSP), Some(8));
+        assert_eq!(regs.get(Reg::RBP), Some(0x20));
     }
 
     #[test]
@@ -388,9 +388,9 @@ mod test {
         .exec(true, &mut regs, &mut read_stack);
 
         assert_eq!(res, Ok(Some(0x100200)));
-        assert_eq!(regs.get_if_set(Reg::RAX), None);
-        assert_eq!(regs.get_if_set(Reg::RBX), Some(0xbeef));
-        assert_eq!(regs.get_if_set(Reg::RSP), Some(16));
-        assert_eq!(regs.get_if_set(Reg::RBP), Some(0x20));
+        assert_eq!(regs.get(Reg::RAX), None);
+        assert_eq!(regs.get(Reg::RBX), Some(0xbeef));
+        assert_eq!(regs.get(Reg::RSP), Some(16));
+        assert_eq!(regs.get(Reg::RBP), Some(0x20));
     }
 }

@@ -172,7 +172,7 @@ impl UnwindRegsAarch64 {
     /// Get a register by its DWARF register number. Returns `None` for registers
     /// which are not tracked or whose value is unknown.
     #[inline]
-    pub fn get_reg(&self, reg: u16) -> Option<u64> {
+    pub(crate) fn get_reg(&self, reg: u16) -> Option<u64> {
         match reg {
             29 => Some(self.fp),
             30 => Some(self.lr),
