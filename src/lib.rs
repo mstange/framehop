@@ -87,7 +87,6 @@
 //! ];
 //! let mut read_stack = |addr| stack.get((addr / 8) as usize).cloned().ok_or(());
 //!
-//! use framehop::Unwinder;
 //! let mut iter = unwinder.iter_frames(
 //!     pc,
 //!     UnwindRegsAarch64::new(lr, sp, fp),
@@ -141,7 +140,8 @@ pub mod riscv64;
 /// Types for unwinding on the x86_64 CPU architecture.
 pub mod x86_64;
 
-pub use cache::{AllocationPolicy, MayAllocateDuringUnwind, MustNotAllocateDuringUnwind};
+pub use arch::Arch;
+pub use cache::{AllocationPolicy, Cache, MayAllocateDuringUnwind, MustNotAllocateDuringUnwind};
 pub use code_address::FrameAddress;
 pub use error::Error;
 pub use rule_cache::CacheStats;
@@ -149,42 +149,47 @@ pub use unwinder::{
     ExplicitModuleSectionInfo, Module, ModuleSectionInfo, UnwindIterator, Unwinder,
 };
 
-/// The unwinder cache for the native CPU architecture.
+/// The native CPU architecture.
 #[cfg(target_arch = "aarch64")]
-pub type CacheNative<P> = aarch64::CacheAarch64<P>;
+pub type ArchNative = aarch64::ArchAarch64;
 /// The unwind registers type for the native CPU architecture.
 #[cfg(target_arch = "aarch64")]
 pub type UnwindRegsNative = aarch64::UnwindRegsAarch64;
-/// The unwinder type for the native CPU architecture.
-#[cfg(target_arch = "aarch64")]
-pub type UnwinderNative<D, P> = aarch64::UnwinderAarch64<D, P>;
 
-/// The unwinder cache for the native CPU architecture.
+/// The native CPU architecture.
 #[cfg(target_arch = "x86_64")]
-pub type CacheNative<P> = x86_64::CacheX86_64<P>;
+pub type ArchNative = x86_64::ArchX86_64;
 /// The unwind registers type for the native CPU architecture.
 #[cfg(target_arch = "x86_64")]
 pub type UnwindRegsNative = x86_64::UnwindRegsX86_64;
-/// The unwinder type for the native CPU architecture.
-#[cfg(target_arch = "x86_64")]
-pub type UnwinderNative<D, P> = x86_64::UnwinderX86_64<D, P>;
 
-/// The unwinder cache for the native CPU architecture.
+/// The native CPU architecture.
 #[cfg(target_arch = "riscv64")]
-pub type CacheNative<P> = riscv64::CacheRiscv64<P>;
+pub type ArchNative = riscv64::ArchRiscv64;
 /// The unwind registers type for the native CPU architecture.
 #[cfg(target_arch = "riscv64")]
 pub type UnwindRegsNative = riscv64::UnwindRegsRiscv64;
-/// The unwinder type for the native CPU architecture.
-#[cfg(target_arch = "riscv64")]
-pub type UnwinderNative<D, P> = riscv64::UnwinderRiscv64<D, P>;
 
-/// The unwinder cache for the native CPU architecture.
+/// The native CPU architecture.
 #[cfg(target_arch = "loongarch64")]
-pub type CacheNative<P> = loongarch64::CacheLoongArch64<P>;
+pub type ArchNative = loongarch64::ArchLoongArch64;
 /// The unwind registers type for the native CPU architecture.
 #[cfg(target_arch = "loongarch64")]
 pub type UnwindRegsNative = loongarch64::UnwindRegsLoongArch64;
+
+/// The unwinder cache for the native CPU architecture.
+#[cfg(any(
+    target_arch = "aarch64",
+    target_arch = "x86_64",
+    target_arch = "riscv64",
+    target_arch = "loongarch64"
+))]
+pub type CacheNative<P = MayAllocateDuringUnwind> = Cache<ArchNative, P>;
 /// The unwinder type for the native CPU architecture.
-#[cfg(target_arch = "loongarch64")]
-pub type UnwinderNative<D, P> = loongarch64::UnwinderLoongArch64<D, P>;
+#[cfg(any(
+    target_arch = "aarch64",
+    target_arch = "x86_64",
+    target_arch = "riscv64",
+    target_arch = "loongarch64"
+))]
+pub type UnwinderNative<D, P = MayAllocateDuringUnwind> = Unwinder<ArchNative, D, P>;

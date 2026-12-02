@@ -1,6 +1,8 @@
 use alloc::boxed::Box;
 
-use crate::{rule_cache::RuleCache, unwind_rule::UnwindRule};
+use crate::arch::Arch;
+use crate::dwarf::RuleTable;
+use crate::rule_cache::RuleCache;
 
 pub use crate::rule_cache::CacheStats;
 
@@ -71,25 +73,43 @@ impl sealed::AllocationPolicySealed for MayAllocateDuringUnwind {
 /// unwind context which gimli needs for DWARF CFI evaluation. The rule cache has
 /// 16381 slots, of 24 bytes each on x86_64 and 32 bytes each on aarch64: 384 KiB and
 /// 512 KiB in total.
-pub struct Cache<R: UnwindRule, P: AllocationPolicy = MayAllocateDuringUnwind> {
+///
+/// Type arguments:
+///
+///  - `A`: The CPU [`Arch`].
+///  - `P`: The [`AllocationPolicy`].
+pub struct Cache<A: Arch, P: AllocationPolicy = MayAllocateDuringUnwind> {
     pub(crate) gimli_unwind_context:
         Box<gimli::UnwindContext<usize, P::GimliUnwindContextStorage<usize>>>,
-    pub(crate) rule_cache: RuleCache<R>,
-    pub(crate) rule_table: R::RuleTable,
+    pub(crate) rule_cache: RuleCache<A::UnwindRule>,
+    pub(crate) rule_table: RuleTable<A>,
 }
 
-impl<R: UnwindRule, P: AllocationPolicy> Cache<R, P> {
+impl<A: Arch> Cache<A, MayAllocateDuringUnwind> {
+    /// Create a new cache.
     pub fn new() -> Self {
+        Self::new_in()
+    }
+}
+
+impl<A: Arch, P: AllocationPolicy> Cache<A, P> {
+    /// Create a new cache with the allocation policy `P`.
+    pub fn new_in() -> Self {
         Self {
             gimli_unwind_context: Box::new(gimli::UnwindContext::new_in()),
             rule_cache: RuleCache::new(),
             rule_table: Default::default(),
         }
     }
+
+    /// Returns a snapshot of the cache usage statistics.
+    pub fn stats(&self) -> CacheStats {
+        self.rule_cache.stats()
+    }
 }
 
-impl<R: UnwindRule, P: AllocationPolicy> Default for Cache<R, P> {
+impl<A: Arch, P: AllocationPolicy> Default for Cache<A, P> {
     fn default() -> Self {
-        Self::new()
+        Self::new_in()
     }
 }

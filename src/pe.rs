@@ -1,4 +1,4 @@
-use crate::{arch::Arch, unwind_result::UnwindResult};
+use crate::{arch::ArchRules, unwind_result::UnwindResult};
 use core::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,7 +88,7 @@ fn memory_at_rva<D: core::ops::Deref<Target = [u8]>>(
     }
 }
 
-pub trait PeUnwinding: Arch {
+pub trait PeUnwinding: ArchRules {
     fn unwind_frame<F, D>(
         sections: PeSections<D>,
         address: u32,

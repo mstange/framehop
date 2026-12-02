@@ -13,7 +13,7 @@ Framehop can be used in the following scenarios:
 
  - Live unwinding of a remote process. This is how [`samply`](https://github.com/mstange/samply/) uses it.
  - Offline unwinding from saved registers and stack bytes, even on a different machine, a different OS, or a different CPU architecture.
- - Live unwinding inside the same process. Allocate the cache and update the list of modules outside of the code that samples. The actual unwinding does not require any heap allocation and works even inside a signal handler, as long as you use `MustNotAllocateDuringUnwind`. If other threads load and unload code while you unwind, you can keep the modules in your own data structure, for example one that you update without blocking the unwinding threads, and unwind each frame with [`Unwinder::unwind_frame_with_module`](https://docs.rs/framehop/latest/framehop/trait.Unwinder.html#tymethod.unwind_frame_with_module).
+ - Live unwinding inside the same process. Allocate the cache and update the list of modules outside of the code that samples. The actual unwinding does not require any heap allocation and works even inside a signal handler, as long as you use `MustNotAllocateDuringUnwind`. If other threads load and unload code while you unwind, you can keep the modules in your own data structure, for example one that you update without blocking the unwinding threads, and unwind each frame with [`Unwinder::unwind_frame_with_module`](https://docs.rs/framehop/latest/framehop/struct.Unwinder.html#method.unwind_frame_with_module).
 
 As a user of framehop, your responsibilities are the following:
 
@@ -103,7 +103,6 @@ let stack = [
 ];
 let mut read_stack = |addr| stack.get((addr / 8) as usize).cloned().ok_or(());
 
-use framehop::Unwinder;
 let mut iter = unwinder.iter_frames(
     pc,
     UnwindRegsAarch64::new(lr, sp, fp),

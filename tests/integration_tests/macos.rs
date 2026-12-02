@@ -3,7 +3,6 @@ use std::path::Path;
 use framehop::aarch64::*;
 use framehop::x86_64::*;
 use framehop::FrameAddress;
-use framehop::Unwinder;
 
 use super::common;
 
@@ -130,7 +129,6 @@ fn test_root_doc_comment() {
         0x0,
     ];
     let mut read_stack = |addr| stack.get((addr / 8) as usize).cloned().ok_or(());
-    use framehop::Unwinder;
     let mut iter = unwinder.iter_frames(
         pc,
         UnwindRegsAarch64::new(lr, sp, fp),

@@ -3,7 +3,7 @@ use super::{
     unwind_rule::{OffsetOrPop, UnwindRuleX86_64},
     unwindregs::Reg,
 };
-use crate::arch::Arch;
+use crate::arch::ArchRules;
 use crate::pe::{PeSections, PeUnwinderError, PeUnwinding};
 use crate::unwind_result::UnwindResult;
 use arrayvec::ArrayVec;
@@ -15,7 +15,7 @@ use pe_unwind_info::x86_64::{
 };
 
 struct State<'a, F> {
-    regs: &'a mut <ArchX86_64 as Arch>::UnwindRegs,
+    regs: &'a mut <ArchX86_64 as ArchRules>::UnwindRegs,
     read_stack: &'a mut F,
 }
 

@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use framehop::loongarch64::*;
-use framehop::{FrameAddress, Unwinder};
+use framehop::FrameAddress;
 
 use super::common::{self, collect_frames, stack_reader};
 

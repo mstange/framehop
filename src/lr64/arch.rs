@@ -4,7 +4,7 @@ use gimli::Register;
 
 use super::unwind_rule::UnwindRuleLr64;
 use super::unwindregs::UnwindRegsLr64;
-use crate::arch::Arch;
+use crate::arch::ArchRules;
 
 /// A 64-bit CPU architecture with a return address register and a frame pointer
 /// which points at the CFA. The rest of the unwinding code is shared between these
@@ -20,7 +20,7 @@ pub trait Lr64Arch: Copy + Debug + Eq + 'static {
     const UNWIND_REGS_NAME: &'static str;
 }
 
-impl<A: Lr64Arch> Arch for A {
+impl<A: Lr64Arch> ArchRules for A {
     type UnwindRule = UnwindRuleLr64<A>;
     type UnwindRegs = UnwindRegsLr64<A>;
 }

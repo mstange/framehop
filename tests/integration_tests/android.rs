@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use framehop::aarch64::*;
-use framehop::{ExplicitModuleSectionInfo, FrameAddress, Module, Unwinder};
+use framehop::{ExplicitModuleSectionInfo, FrameAddress, Module};
 use gimli::write::{
     Address, CallFrameInstruction, CommonInformationEntry, DebugFrame, EndianVec, Expression,
     FrameDescriptionEntry, FrameTable,

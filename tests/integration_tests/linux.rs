@@ -4,7 +4,6 @@ use framehop::aarch64::*;
 use framehop::x86_64::*;
 use framehop::Error;
 use framehop::FrameAddress;
-use framehop::Unwinder;
 
 use super::common;
 
