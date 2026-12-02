@@ -25,7 +25,7 @@ impl ValExpressionRuleAarch64 {
     /// Evaluate the rule with the register values of the frame which the rule belongs
     /// to. Returns `None` if the source register's value is unknown.
     #[inline]
-    pub fn evaluate(&self, regs: &UnwindRegsAarch64) -> Option<ValExpressionValue> {
+    pub(crate) fn evaluate(&self, regs: &UnwindRegsAarch64) -> Option<ValExpressionValue> {
         let value = regs.get_reg(self.source)?.checked_add_signed(self.offset)?;
         Some(ValExpressionValue {
             register: self.register,
@@ -80,12 +80,9 @@ impl RuleTableAarch64 {
     }
 
     /// The number of lists in the table.
-    pub fn len(&self) -> usize {
+    #[cfg(test)]
+    fn len(&self) -> usize {
         self.len
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
     }
 }
 
@@ -124,7 +121,7 @@ mod test {
     fn test_intern() {
         let mut table = RuleTableAarch64::default();
         assert_eq!(table.intern(&[None; MAX_VAL_EXPRESSIONS]), Some(0));
-        assert!(table.is_empty());
+        assert_eq!(table.len(), 0);
         assert_eq!(table.intern(&list(22)), Some(1));
         assert_eq!(table.intern(&list(19)), Some(2));
         assert_eq!(table.intern(&list(22)), Some(1));

@@ -10,7 +10,6 @@ pub(crate) mod unwind_rule;
 mod unwindregs;
 
 pub use arch::*;
-pub use rule_table::*;
 pub use unwindregs::*;
 
 use crate::{Cache, MayAllocateDuringUnwind, Unwinder};
@@ -28,10 +27,3 @@ pub type UnwinderAarch64<D> = Unwinder<ArchAarch64, D>;
 ///
 ///  - `P`: The [`AllocationPolicy`](crate::AllocationPolicy).
 pub type CacheAarch64<P = MayAllocateDuringUnwind> = Cache<ArchAarch64, P>;
-
-impl<P: crate::AllocationPolicy> Cache<ArchAarch64, P> {
-    /// The table of val_expression rules which the cached rules refer to.
-    pub fn rule_table(&self) -> &RuleTableAarch64 {
-        &self.rule_table
-    }
-}
