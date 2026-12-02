@@ -16,8 +16,11 @@ pub struct UnwindRegsX86_64 {
     valid_regs: u16,
 }
 
+/// A general-purpose register of x86_64, for [`UnwindRegsX86_64::get`] and
+/// [`UnwindRegsX86_64::set`]. The order is that of the DWARF register numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
+#[allow(missing_docs)]
 pub enum Reg {
     RAX,
     RDX,
@@ -38,6 +41,8 @@ pub enum Reg {
 }
 
 impl UnwindRegsX86_64 {
+    /// Create a set of unwind register values. The other general-purpose registers are
+    /// unknown.
     pub fn new(ip: u64, sp: u64, bp: u64) -> Self {
         let mut r = Self {
             ip,
@@ -65,44 +70,57 @@ impl UnwindRegsX86_64 {
             None
         }
     }
+
     /// The stored value of `reg`, even if it is unknown.
     #[inline(always)]
     pub(crate) fn get_raw(&self, reg: Reg) -> u64 {
         self.regs[reg as usize]
     }
 
+    /// Set the value of `reg`.
     #[inline(always)]
     pub fn set(&mut self, reg: Reg, value: u64) {
         self.regs[reg as usize] = value;
         self.valid_regs |= Self::valid_reg_bit(reg);
     }
+
     #[inline(always)]
     pub(crate) fn clear_unrestored_caller_registers(&mut self) {
         self.valid_regs &= Self::valid_reg_bit(Reg::RBP) | Self::valid_reg_bit(Reg::RSP);
     }
 
+    /// Get the instruction pointer. After an unwind step, this is the return address
+    /// of the stepped frame.
     #[inline(always)]
     pub fn ip(&self) -> u64 {
         self.ip
     }
+
+    /// Set the instruction pointer.
     #[inline(always)]
     pub fn set_ip(&mut self, ip: u64) {
         self.ip = ip
     }
 
+    /// Get the stack pointer value (rsp).
     #[inline(always)]
     pub fn sp(&self) -> u64 {
         self.get_raw(Reg::RSP)
     }
+
+    /// Set the stack pointer value (rsp).
     #[inline(always)]
     pub fn set_sp(&mut self, sp: u64) {
         self.set(Reg::RSP, sp)
     }
 
+    /// Get the frame pointer value (rbp).
     #[inline(always)]
     pub fn bp(&self) -> u64 {
         self.get_raw(Reg::RBP)
     }
+
+    /// Set the frame pointer value (rbp).
     #[inline(always)]
     pub fn set_bp(&mut self, bp: u64) {
         self.set(Reg::RBP, bp)

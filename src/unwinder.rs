@@ -392,6 +392,9 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
     ///
     /// The returned address is as for [`unwind_frame`](Self::unwind_frame), including
     /// after signal frames.
+    ///
+    /// The type arguments are inferred from the module and the cache, so you can call
+    /// this as `Unwinder::unwind_frame_with_module(module, address, regs, cache, read_stack)`.
     pub fn unwind_frame_with_module<P: AllocationPolicy, F>(
         module: Option<&Module<D>>,
         address: FrameAddress,
@@ -940,12 +943,13 @@ pub struct ExplicitModuleSectionInfo<D> {
     /// The address range of the `__text` or `.text` section. This is where most of the compiled
     /// code is stored.
     ///
-    /// This is used to detect whether we need to do instruction analysis for an address.
+    /// This is used to resolve text-relative addresses in DWARF CFI, and together with
+    /// `text` to analyze instructions.
     pub text_svma: Option<Range<u64>>,
     /// The data of the `__text` or `.text` section. This is where most of the compiled code is
     /// stored. For mach-O binaries, this does not need to be supplied if `text_segment` is supplied.
     ///
-    /// This is used to handle function prologues and epilogues in some cases.
+    /// This is used to handle function prologues and epilogues on macOS and Windows.
     pub text: Option<D>,
     /// The address range of the mach-O `__stubs` section. Contains small pieces of
     /// executable code for calling imported functions. Code inside this section is not
@@ -1051,6 +1055,22 @@ where
 }
 
 impl<D: Deref<Target = [u8]>> Module<D> {
+    /// Create a module. For `.eh_frame` without `.eh_frame_hdr`, and for `.debug_frame`,
+    /// this builds an index of the DWARF CFI.
+    ///
+    ///  - `name`: The name or file path of the module. It is only used for debugging.
+    ///  - `avma_range`: The address range where the module is mapped into the process.
+    ///    Addresses in this range are unwound with this module's unwind information.
+    ///  - `base_avma`: The address in the process which corresponds to
+    ///    [`section_info.base_svma()`](ModuleSectionInfo::base_svma), the base address
+    ///    stated in the module. Addresses in the module's unwind information are
+    ///    translated to the process with the difference between the two. For mach-O and
+    ///    PE, this is the address where the image is loaded. For ELF, whose `base_svma` is zero, this is the load bias. It
+    ///    can be lower than the start of `avma_range`, for example if `avma_range` only
+    ///    covers the executable mapping. Addresses which are 4 GiB or more above
+    ///    `base_avma` are unwound as if they were outside of the module.
+    ///  - `section_info`: The section addresses and data, for example an
+    ///    [`ExplicitModuleSectionInfo`].
     pub fn new(
         name: String,
         avma_range: core::ops::Range<u64>,
@@ -1069,14 +1089,18 @@ impl<D: Deref<Target = [u8]>> Module<D> {
         }
     }
 
+    /// The address range where this module is mapped into the process.
     pub fn avma_range(&self) -> core::ops::Range<u64> {
         self.avma_range.clone()
     }
 
+    /// The address in the process which corresponds to the base address stated in the
+    /// module. See [`Module::new`].
     pub fn base_avma(&self) -> u64 {
         self.base_avma
     }
 
+    /// The name or file path which the module was created with.
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -1290,7 +1314,9 @@ mod unwind_frame_with_module_tests {
         unwind(
             cache,
             |address, regs, cache, read_stack| {
-                Unw::unwind_frame_with_module(module, address, regs, cache, &mut |a| read_stack(a))
+                Unwinder::unwind_frame_with_module(module, address, regs, cache, &mut |a| {
+                    read_stack(a)
+                })
             },
             return_address,
         )
