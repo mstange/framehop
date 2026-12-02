@@ -1,7 +1,6 @@
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use fallible_iterator::FallibleIterator;
 use gimli::{EndianSlice, LittleEndian};
 
 use crate::arch::Arch;
@@ -150,9 +149,8 @@ pub trait Unwinder: Clone {
 /// stack was truncated prematurely. If it thinks that it successfully found the root
 /// function, it will complete with `Ok(None)`, otherwise it will complete with `Err(...)`.
 /// However, the detection does not work in all cases, so you should expect `Err(...)` to
-/// be returned even during normal operation. As a result, it is not recommended to use
-/// this iterator as a `FallibleIterator`, because you might lose the entire stack if the
-/// last iteration returns `Err(...)`.
+/// be returned even during normal operation. Keep the frames that were yielded before
+/// the error.
 ///
 /// Lifetimes:
 ///
@@ -282,17 +280,6 @@ where
             .then_some(&self.regs)
             .into_iter()
             .flat_map(|regs| regs.val_expression_values())
-    }
-}
-
-impl<U: Unwinder, F: FnMut(u64) -> Result<u64, ()>> FallibleIterator
-    for UnwindIterator<'_, '_, '_, U, F>
-{
-    type Item = FrameAddress;
-    type Error = Error;
-
-    fn next(&mut self) -> Result<Option<FrameAddress>, Error> {
-        self.next()
     }
 }
 

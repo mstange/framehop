@@ -6,9 +6,17 @@ pub use crate::rule_cache::CacheStats;
 
 /// A trait which lets you opt into allocation-free unwinding. The two implementations of
 /// this trait are [`MustNotAllocateDuringUnwind`] and [`MayAllocateDuringUnwind`].
-pub trait AllocationPolicy {
-    type GimliUnwindContextStorage<R: gimli::ReaderOffset>: gimli::UnwindContextStorage<R>;
-    type GimliEvaluationStorage<R: gimli::Reader>: gimli::EvaluationStorage<R>;
+///
+/// This trait is sealed: it cannot be implemented outside of this crate.
+pub trait AllocationPolicy: sealed::AllocationPolicySealed {}
+
+pub(crate) mod sealed {
+    /// The storage which DWARF CFI evaluation uses. This is a separate trait so that
+    /// gimli's types are not part of the public API.
+    pub trait AllocationPolicySealed {
+        type GimliUnwindContextStorage<R: gimli::ReaderOffset>: gimli::UnwindContextStorage<R>;
+        type GimliEvaluationStorage<R: gimli::Reader>: gimli::EvaluationStorage<R>;
+    }
 }
 
 /// Require allocation-free unwinding. This is one of the two [`AllocationPolicy`]
@@ -20,9 +28,7 @@ pub trait AllocationPolicy {
 /// size is not large enough for certain DWARF unwinding tasks.
 pub struct MustNotAllocateDuringUnwind;
 
-/// This is only used in the implementation of [MustNotAllocateDuringUnwind] and
-/// is not intended to be used by the outside world.
-#[doc(hidden)]
+/// The gimli storage of [`MustNotAllocateDuringUnwind`].
 pub struct StoreOnStack;
 
 impl<RO: gimli::ReaderOffset> gimli::UnwindContextStorage<RO> for StoreOnStack {
@@ -36,7 +42,8 @@ impl<R: gimli::Reader> gimli::EvaluationStorage<R> for StoreOnStack {
     type Result = [gimli::Piece<R>; 1];
 }
 
-impl AllocationPolicy for MustNotAllocateDuringUnwind {
+impl AllocationPolicy for MustNotAllocateDuringUnwind {}
+impl sealed::AllocationPolicySealed for MustNotAllocateDuringUnwind {
     type GimliUnwindContextStorage<R: gimli::ReaderOffset> = StoreOnStack;
     type GimliEvaluationStorage<R: gimli::Reader> = StoreOnStack;
 }
@@ -47,7 +54,8 @@ impl AllocationPolicy for MustNotAllocateDuringUnwind {
 /// This is the preferred policy because it saves memory and places no limitations on
 /// DWARF CFI evaluation.
 pub struct MayAllocateDuringUnwind;
-impl AllocationPolicy for MayAllocateDuringUnwind {
+impl AllocationPolicy for MayAllocateDuringUnwind {}
+impl sealed::AllocationPolicySealed for MayAllocateDuringUnwind {
     type GimliUnwindContextStorage<R: gimli::ReaderOffset> = gimli::StoreOnHeap;
     type GimliEvaluationStorage<R: gimli::Reader> = gimli::StoreOnHeap;
 }
