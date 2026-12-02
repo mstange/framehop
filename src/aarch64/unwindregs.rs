@@ -1,5 +1,6 @@
 use core::fmt::Debug;
 
+use crate::add_signed::checked_add_signed;
 use crate::display_utils::HexNum;
 
 /// The registers used for unwinding on Aarch64. Return addresses only need lr (x30),
@@ -32,6 +33,9 @@ pub struct UnwindRegsAarch64 {
     /// Bit i is set if the value of x(19 + i) is known.
     callee_saved_known: u16,
     val_expressions: [Option<ValExpressionValue>; MAX_VAL_EXPRESSIONS],
+    /// Whether `sp` is a lower bound rather than the exact value. See
+    /// [`anchor_sp_on_frame_record`](UnwindRegsAarch64::anchor_sp_on_frame_record).
+    sp_is_estimate: bool,
 }
 
 /// The value of a `DW_CFA_val_expression` rule in the CFI of an unwound frame; see
@@ -130,6 +134,7 @@ impl UnwindRegsAarch64 {
             callee_saved: [0; CALLEE_SAVED_COUNT],
             callee_saved_known: 0,
             val_expressions: [None; MAX_VAL_EXPRESSIONS],
+            sp_is_estimate: false,
         }
     }
 
@@ -227,6 +232,44 @@ impl UnwindRegsAarch64 {
         self.val_expressions = values;
     }
 
+    #[inline(always)]
+    pub(crate) fn sp_is_estimate(&self) -> bool {
+        self.sp_is_estimate
+    }
+
+    #[inline(always)]
+    pub(crate) fn set_sp_is_estimate(&mut self, sp_is_estimate: bool) {
+        self.sp_is_estimate = sp_is_estimate;
+    }
+
+    /// Correct an estimated `sp` before applying the CFI of a frame which saves the
+    /// caller's fp at `sp + fp_storage_offset`.
+    ///
+    /// Frame pointer unwinding without CFI sets the caller's sp to `fp + 16`. This is
+    /// only exact if the frame record is at the top of the callee's frame, as on Apple
+    /// platforms. GCC and Clang on other platforms usually put it at the bottom of the
+    /// callee-saved registers, so the caller's real sp is higher. An sp-relative rule
+    /// would then read the caller's return address from the wrong place.
+    ///
+    /// If the caller sets up x29 as its frame pointer, fp points to the slot in which
+    /// the caller saved the fp of its own caller, i.e. to `sp + fp_storage_offset`. So we
+    /// move sp to `fp - fp_storage_offset`. We only move it up, because `fp + 16` is a
+    /// lower bound, and only to 16-byte aligned values, because sp is always aligned.
+    /// If the caller uses x29 as a general-purpose register, the result can still
+    /// be wrong.
+    pub(crate) fn anchor_sp_on_frame_record(&mut self, fp_storage_offset: i64) {
+        if !self.sp_is_estimate {
+            return;
+        }
+        let Some(sp) = checked_add_signed(self.fp, -fp_storage_offset) else {
+            return;
+        };
+        if sp >= self.sp && sp % 16 == 0 {
+            self.sp = sp;
+            self.sp_is_estimate = false;
+        }
+    }
+
     /// Get the [`PtrAuthMask`] which we apply to the `lr` value.
     #[inline(always)]
     pub fn lr_mask(&self) -> PtrAuthMask {
@@ -276,6 +319,9 @@ impl Debug for UnwindRegsAarch64 {
         s.field("lr", &HexNum(self.lr))
             .field("sp", &HexNum(self.sp))
             .field("fp", &HexNum(self.fp));
+        if self.sp_is_estimate {
+            s.field("sp_is_estimate", &true);
+        }
         if self.callee_saved_known != 0 {
             const NAMES: [&str; CALLEE_SAVED_COUNT] = [
                 "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28",

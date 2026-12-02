@@ -138,6 +138,27 @@ where
     let fp_rule = unwind_info.register(AArch64::X29);
     let lr_rule = unwind_info.register(AArch64::X30);
 
+    let cfa_is_sp_relative = matches!(
+        cfa_rule,
+        CfaRule::RegisterAndOffset {
+            register: AArch64::SP,
+            ..
+        }
+    );
+    if let (
+        CfaRule::RegisterAndOffset {
+            register: AArch64::SP,
+            offset,
+        },
+        Some(RegisterRule::Offset(fp_cfa_offset)),
+    ) = (cfa_rule, &fp_rule)
+    {
+        if let Some(fp_storage_offset) = offset.checked_add(*fp_cfa_offset) {
+            regs.anchor_sp_on_frame_record(fp_storage_offset);
+        }
+    }
+    let new_sp_is_estimate = cfa_is_sp_relative && regs.sp_is_estimate();
+
     let reads = RecordUnknownReads::new(regs);
     let cfa = eval_cfa_rule::<R, F, _, ES>(section, cfa_rule, encoding, &reads, read_stack)
         .ok_or_else(|| reads.error(DwarfUnwinderError::CouldNotRecoverCfa))?;
@@ -209,6 +230,7 @@ where
     regs.set_fp(fp);
     regs.set_sp(cfa);
     regs.set_lr(lr);
+    regs.set_sp_is_estimate(new_sp_is_estimate);
 
     Ok(lr)
 }
