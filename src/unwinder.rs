@@ -37,25 +37,14 @@ use core::sync::atomic::Ordering;
 /// be returned even during normal operation. Keep the frames that were yielded before
 /// the error.
 ///
-/// Lifetimes:
-///
-///  - `'u`: The lifetime of the [`Unwinder`].
-///  - `'c`: The lifetime of the unwinder cache.
-///  - `'r`: The lifetime of the exclusive access to the `read_stack` callback.
-pub struct UnwindIterator<
-    'u,
-    'c,
-    'r,
-    A: Arch,
-    D,
-    P: AllocationPolicy,
-    F: FnMut(u64) -> Result<u64, ()>,
-> {
-    unwinder: &'u Unwinder<A, D>,
+/// Create it with [`Unwinder::iter_frames`]. It borrows the unwinder, the cache and the
+/// `read_stack` callback for the lifetime `'a`.
+pub struct UnwindIterator<'a, A: Arch, D, P: AllocationPolicy, F: FnMut(u64) -> Result<u64, ()>> {
+    unwinder: &'a Unwinder<A, D>,
     state: UnwindIteratorState,
     regs: A::UnwindRegs,
-    cache: &'c mut Cache<A, P>,
-    read_stack: &'r mut F,
+    cache: &'a mut Cache<A, P>,
+    read_stack: &'a mut F,
     interrupted_frames: usize,
 }
 
@@ -69,20 +58,19 @@ enum UnwindIteratorState {
     Done,
 }
 
-impl<'u, 'c, 'r, A, D, P, F> UnwindIterator<'u, 'c, 'r, A, D, P, F>
+impl<'a, A, D, P, F> UnwindIterator<'a, A, D, P, F>
 where
     A: Arch,
     D: Deref<Target = [u8]>,
     P: AllocationPolicy,
     F: FnMut(u64) -> Result<u64, ()>,
 {
-    /// Create a new iterator. You'd usually use [`Unwinder::iter_frames`] instead.
-    pub fn new(
-        unwinder: &'u Unwinder<A, D>,
+    fn new(
+        unwinder: &'a Unwinder<A, D>,
         pc: u64,
         regs: A::UnwindRegs,
-        cache: &'c mut Cache<A, P>,
-        read_stack: &'r mut F,
+        cache: &'a mut Cache<A, P>,
+        read_stack: &'a mut F,
     ) -> Self {
         Self {
             unwinder,
@@ -95,7 +83,7 @@ where
     }
 }
 
-impl<A, D, P, F> UnwindIterator<'_, '_, '_, A, D, P, F>
+impl<A, D, P, F> UnwindIterator<'_, A, D, P, F>
 where
     A: Arch,
     D: Deref<Target = [u8]>,
@@ -146,7 +134,7 @@ where
 }
 
 impl<A: Arch, D, P: AllocationPolicy, F: FnMut(u64) -> Result<u64, ()>>
-    UnwindIterator<'_, '_, '_, A, D, P, F>
+    UnwindIterator<'_, A, D, P, F>
 {
     /// The current register values. After `next()` has returned a frame, these are the
     /// (recovered) register values of that frame.
@@ -330,13 +318,13 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
     }
 
     /// Return an iterator that unwinds frame by frame until the end of the stack is found.
-    pub fn iter_frames<'u, 'c, 'r, P: AllocationPolicy, F>(
-        &'u self,
+    pub fn iter_frames<'a, P: AllocationPolicy, F>(
+        &'a self,
         pc: u64,
         regs: A::UnwindRegs,
-        cache: &'c mut Cache<A, P>,
-        read_stack: &'r mut F,
-    ) -> UnwindIterator<'u, 'c, 'r, A, D, P, F>
+        cache: &'a mut Cache<A, P>,
+        read_stack: &'a mut F,
+    ) -> UnwindIterator<'a, A, D, P, F>
     where
         F: FnMut(u64) -> Result<u64, ()>,
     {
