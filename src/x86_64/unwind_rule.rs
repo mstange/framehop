@@ -146,7 +146,7 @@ impl UnwindRuleX86_64 {
                     }
                     let new_sp = bp.checked_add(16).ok_or(Error::IntegerOverflow)?;
                     if new_sp <= sp {
-                        return Err(Error::FramepointerUnwindingMovedBackwards);
+                        return Err(Error::StackPointerMovedBackwards);
                     }
                     let new_bp = read_stack(bp).map_err(|_| Error::CouldNotReadStack(bp))?;
                     (new_sp, new_bp)
@@ -230,7 +230,7 @@ impl UnwindRuleX86_64 {
                 }
                 let new_sp = bp.checked_add(16).ok_or(Error::IntegerOverflow)?;
                 if new_sp <= sp {
-                    return Err(Error::FramepointerUnwindingMovedBackwards);
+                    return Err(Error::StackPointerMovedBackwards);
                 }
                 let new_bp = read_stack(bp).map_err(|_| Error::CouldNotReadStack(bp))?;
                 // new_bp is the caller's bp. If the caller uses frame pointers, then bp should be

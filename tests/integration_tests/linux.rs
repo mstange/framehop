@@ -324,7 +324,7 @@ fn test_iterator_ends_a_cycle_of_signal_frames() {
             res => break res,
         }
     };
-    assert_eq!(res, Err(Error::DidNotAdvance));
+    assert_eq!(res, Err(Error::TooManyInterruptedFrames));
     assert_eq!(frames, 1 + 2 * 64);
 }
 

@@ -192,7 +192,7 @@ where
         return Ok(None);
     }
     if fp < sp {
-        return Err(Error::FramepointerUnwindingMovedBackwards);
+        return Err(Error::StackPointerMovedBackwards);
     }
     let fp_location = fp.checked_sub(16).ok_or(Error::IntegerOverflow)?;
     let new_fp = read(fp_location)?;

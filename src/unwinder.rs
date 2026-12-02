@@ -208,7 +208,7 @@ impl<U: Unwinder, F: FnMut(u64) -> Result<u64, ()>> UnwindIterator<'_, '_, '_, U
     /// The first frame is `Ok(Some(FrameAddress::InstructionPointer(...)))`.
     /// Subsequent frames are `Ok(Some(FrameAddress::ReturnAddress(...)))`, except for a
     /// frame that a signal interrupted, which is again an instruction pointer.
-    /// The 65th interrupted frame is an error.
+    /// The 65th interrupted frame is an [`Error::TooManyInterruptedFrames`].
     ///
     /// If a root function has been reached, this iterator completes with `Ok(None)`.
     /// Otherwise it completes with `Err(...)`, usually indicating that a certain stack
@@ -237,7 +237,7 @@ impl<U: Unwinder, F: FnMut(u64) -> Result<u64, ()>> UnwindIterator<'_, '_, '_, U
                 if !address.is_return_address() {
                     if self.interrupted_frames == MAX_INTERRUPTED_FRAMES {
                         self.state = UnwindIteratorState::Done;
-                        return Err(Error::DidNotAdvance);
+                        return Err(Error::TooManyInterruptedFrames);
                     }
                     self.interrupted_frames += 1;
                 }
