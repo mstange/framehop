@@ -2,7 +2,7 @@
 //!
 //! Framehop is a stack frame unwinder written in 100% Rust. It produces high quality stacks at high speed, on multiple platforms and architectures, without an expensive pre-processing step for unwind information. This makes it suitable for sampling profilers.
 //!
-//! It currently supports unwinding x86_64 and aarch64, with unwind information formats commonly used on Windows, macOS, Linux and Android, and riscv64 on Linux.
+//! It currently supports unwinding x86_64 and aarch64, with unwind information formats commonly used on Windows, macOS, Linux and Android, and riscv64 and loongarch64 on Linux.
 //!
 //! You give framehop register values, stack memory and unwind data, and framehop produces a list of return addresses.
 //!
@@ -134,6 +134,8 @@ mod unwinder;
 
 /// Types for unwinding on the aarch64 CPU architecture.
 pub mod aarch64;
+/// Types for unwinding on the loongarch64 CPU architecture.
+pub mod loongarch64;
 /// Types for unwinding on the riscv64 CPU architecture.
 pub mod riscv64;
 /// Types for unwinding on the x86_64 CPU architecture.
@@ -176,3 +178,13 @@ pub type UnwindRegsNative = riscv64::UnwindRegsRiscv64;
 /// The unwinder type for the native CPU architecture.
 #[cfg(target_arch = "riscv64")]
 pub type UnwinderNative<D, P> = riscv64::UnwinderRiscv64<D, P>;
+
+/// The unwinder cache for the native CPU architecture.
+#[cfg(target_arch = "loongarch64")]
+pub type CacheNative<P> = loongarch64::CacheLoongArch64<P>;
+/// The unwind registers type for the native CPU architecture.
+#[cfg(target_arch = "loongarch64")]
+pub type UnwindRegsNative = loongarch64::UnwindRegsLoongArch64;
+/// The unwinder type for the native CPU architecture.
+#[cfg(target_arch = "loongarch64")]
+pub type UnwinderNative<D, P> = loongarch64::UnwinderLoongArch64<D, P>;
