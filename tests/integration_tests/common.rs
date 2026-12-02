@@ -131,3 +131,86 @@ pub fn relative_address_base<'data>(object_file: &impl object::Object<'data>) ->
     // which is what we want.
     object_file.relative_address_base()
 }
+
+/// A stack read function which maps the given addresses to values.
+pub fn stack_reader(stack: &[(u64, u64)]) -> impl FnMut(u64) -> Result<u64, ()> + '_ {
+    |addr| {
+        stack
+            .iter()
+            .find(|(a, _)| *a == addr)
+            .map(|(_, v)| *v)
+            .ok_or(())
+    }
+}
+
+/// Unwind with a new cache and return the frames, and how the walk ended.
+pub fn collect_frames<U, F>(
+    unwinder: &U,
+    pc: u64,
+    regs: U::UnwindRegs,
+    read_stack: &mut F,
+) -> (Vec<FrameAddress>, Result<(), Error>)
+where
+    U: Unwinder,
+    U::Cache: Default,
+    F: FnMut(u64) -> Result<u64, ()>,
+{
+    let mut cache = U::Cache::default();
+    let mut iter = unwinder.iter_frames(pc, regs, &mut cache, read_stack);
+    let mut frames = Vec::new();
+    loop {
+        match iter.next() {
+            Ok(Some(frame)) => frames.push(frame),
+            Ok(None) => return (frames, Ok(())),
+            Err(err) => return (frames, Err(err)),
+        }
+    }
+}
+
+/// A module for JIT code at `avma_range` whose functions all keep a frame record
+/// at fp: the caller's fp at fp, the return address at fp + 8, and the CFA at
+/// fp + 16. This is the layout of SpiderMonkey's JIT code. The module's synthetic
+/// `.eh_frame` has one FDE which covers the whole range.
+pub fn jit_module_with_frame_records(
+    avma_range: Range<u64>,
+    fp: gimli::Register,
+    ra: gimli::Register,
+) -> Module<Vec<u8>> {
+    use gimli::write::{
+        Address, CallFrameInstruction, CommonInformationEntry, EhFrame, EndianVec,
+        FrameDescriptionEntry, FrameTable,
+    };
+
+    let encoding = gimli::Encoding {
+        format: gimli::Format::Dwarf32,
+        version: 1,
+        address_size: 8,
+    };
+    let len = avma_range.end - avma_range.start;
+    let mut table = FrameTable::default();
+    let mut cie = CommonInformationEntry::new(encoding, 1, -8, ra);
+    cie.add_instruction(CallFrameInstruction::Cfa(fp, 16));
+    cie.add_instruction(CallFrameInstruction::Offset(fp, -16));
+    cie.add_instruction(CallFrameInstruction::Offset(ra, -8));
+    let cie_id = table.add_cie(cie);
+    table.add_fde(
+        cie_id,
+        FrameDescriptionEntry::new(Address::Constant(0), len as u32),
+    );
+    let mut eh_frame = EhFrame(EndianVec::new(gimli::LittleEndian));
+    table.write_eh_frame(&mut eh_frame).unwrap();
+    let eh_frame = eh_frame.0.into_vec();
+
+    Module::new(
+        "jit".to_string(),
+        avma_range.clone(),
+        avma_range.start,
+        ExplicitModuleSectionInfo {
+            base_svma: 0,
+            text_svma: Some(0..len),
+            eh_frame_svma: Some(len..len + eh_frame.len() as u64),
+            eh_frame: Some(eh_frame),
+            ..Default::default()
+        },
+    )
+}
