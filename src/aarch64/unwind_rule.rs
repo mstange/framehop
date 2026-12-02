@@ -17,7 +17,8 @@ pub enum FrameRuleAarch64 {
     /// infinite loops.
     NoOp,
     /// (sp, fp, lr) = if is_first_frame (sp, fp, lr) else (fp + 16, *fp, *(fp + 8))
-    /// Used as a fallback rule.
+    /// Used for code without CFI, so the new sp is only an estimate, like in
+    /// `UseFramePointerWithoutCfi`.
     NoOpIfFirstFrameOtherwiseFp,
     /// (sp, fp, lr) = (sp + 16x, fp, lr)
     /// Only possible for the first frame. Subsequent frames must get the
@@ -42,6 +43,9 @@ pub enum FrameRuleAarch64 {
     },
     /// (sp, fp, lr) = (fp + 16, *fp, *(fp + 8))
     UseFramePointer,
+    /// The same as `UseFramePointer`, for code without unwind information. The new sp
+    /// is only an estimate, see [`UnwindRegsAarch64::anchor_sp_on_frame_record`].
+    UseFramePointerWithoutCfi,
     /// (sp, fp, lr) = (fp + 8x, *(fp + 8y), *(fp + 8z))
     UseFramepointerWithOffsets {
         sp_offset_from_fp_by_8: u16,
@@ -151,7 +155,7 @@ impl FrameRuleAarch64 {
                     read_stack(fp_location).map_err(|_| Error::CouldNotReadStack(fp_location))?;
                 (new_lr, new_sp, new_fp)
             }
-            FrameRuleAarch64::UseFramePointer => {
+            FrameRuleAarch64::UseFramePointer | FrameRuleAarch64::UseFramePointerWithoutCfi => {
                 // Do a frame pointer stack walk. Frame-based aarch64 functions store the caller's fp and lr
                 // on the stack and then set fp to the address where the caller's fp is stored.
                 //
@@ -270,9 +274,24 @@ impl FrameRuleAarch64 {
         if !is_first_frame && new_sp == sp {
             return Err(Error::DidNotAdvance);
         }
+        let new_sp_is_estimate = match self {
+            FrameRuleAarch64::NoOpIfFirstFrameOtherwiseFp => {
+                !is_first_frame || regs.sp_is_estimate()
+            }
+            FrameRuleAarch64::UseFramePointerWithoutCfi => true,
+            FrameRuleAarch64::NoOp
+            | FrameRuleAarch64::OffsetSp { .. }
+            | FrameRuleAarch64::OffsetSpIfFirstFrameOtherwiseStackEndsHere { .. }
+            | FrameRuleAarch64::OffsetSpAndRestoreLr { .. }
+            | FrameRuleAarch64::OffsetSpAndRestoreFpAndLr { .. } => regs.sp_is_estimate(),
+            FrameRuleAarch64::UseFramePointer
+            | FrameRuleAarch64::UseFramepointerWithOffsets { .. }
+            | FrameRuleAarch64::UseDerefedRegister { .. } => false,
+        };
         regs.set_lr(new_lr);
         regs.set_sp(new_sp);
         regs.set_fp(new_fp);
+        regs.set_sp_is_estimate(new_sp_is_estimate);
 
         Ok(Some(return_address))
     }
@@ -479,7 +498,7 @@ impl UnwindRule for UnwindRuleAarch64 {
         FrameRuleAarch64::NoOp.into()
     }
     fn fallback_rule() -> Self {
-        FrameRuleAarch64::UseFramePointer.into()
+        FrameRuleAarch64::UseFramePointerWithoutCfi.into()
     }
 
     #[inline]
@@ -493,6 +512,13 @@ impl UnwindRule for UnwindRuleAarch64 {
     where
         F: FnMut(u64) -> Result<u64, ()>,
     {
+        if let FrameRuleAarch64::OffsetSpAndRestoreFpAndLr {
+            fp_storage_offset_from_sp_by_8,
+            ..
+        } = self.frame
+        {
+            regs.anchor_sp_on_frame_record(i64::from(fp_storage_offset_from_sp_by_8) * 8);
+        }
         let values = match self.val_expressions_index() {
             0 => [None; MAX_VAL_EXPRESSIONS],
             i => table
@@ -625,5 +651,128 @@ mod test {
         assert_eq!(res, Ok(Some(0x100200)));
         assert_eq!(regs.sp(), 0x40);
         assert_eq!(regs.fp(), 0x0);
+    }
+
+    const FRAME_RECORD_AT_SP: FrameRuleAarch64 = FrameRuleAarch64::OffsetSpAndRestoreFpAndLr {
+        sp_offset_by_16: 4,
+        fp_storage_offset_from_sp_by_8: 0,
+        lr_storage_offset_from_sp_by_8: 1,
+    };
+
+    #[test]
+    fn test_only_frame_pointer_steps_without_cfi_estimate_sp() {
+        let stack = [0, 0, 0, 0, 0x40, 0x100200, 0, 0];
+        let mut read_stack = |addr| Ok(stack[(addr / 8) as usize]);
+        let table = RuleTableAarch64::default();
+
+        let mut regs = UnwindRegsAarch64::new(0x100300, 0x10, 0x20);
+        let rule = UnwindRuleAarch64::from(FrameRuleAarch64::UseFramePointer);
+        assert_eq!(
+            rule.exec(&table, false, &mut regs, &mut read_stack),
+            Ok(Some(0x100200))
+        );
+        assert!(!regs.sp_is_estimate());
+
+        for frame in [
+            FrameRuleAarch64::UseFramePointerWithoutCfi,
+            FrameRuleAarch64::NoOpIfFirstFrameOtherwiseFp,
+        ] {
+            let mut regs = UnwindRegsAarch64::new(0x100300, 0x10, 0x20);
+            let rule = UnwindRuleAarch64::from(frame);
+            assert_eq!(
+                rule.exec(&table, false, &mut regs, &mut read_stack),
+                Ok(Some(0x100200))
+            );
+            assert_eq!(regs.sp(), 0x30);
+            assert!(regs.sp_is_estimate());
+        }
+    }
+
+    #[test]
+    fn test_estimated_sp_is_anchored_on_frame_record() {
+        // The frame record is at 0x40, but the estimated sp is 0x30.
+        let mut stack = [0; 16];
+        stack[0x30 / 8] = 0x1111;
+        stack[0x38 / 8] = 0xdead;
+        stack[0x40 / 8] = 0x200;
+        stack[0x48 / 8] = 0x100200;
+        stack[0x78 / 8] = 0x1919;
+        let mut read_stack = |addr| Ok(stack[(addr / 8) as usize]);
+        let mut callee_saved = CalleeSavedRulesAarch64::ALL_UNCHANGED;
+        assert!(callee_saved.set(19, CalleeSavedRuleAarch64::SavedAtCfaOffset(-8)));
+        let rule = UnwindRuleAarch64::new(FRAME_RECORD_AT_SP, callee_saved, 0);
+        let table = RuleTableAarch64::default();
+
+        let mut regs = UnwindRegsAarch64::new(0x100300, 0x30, 0x40);
+        regs.set_sp_is_estimate(true);
+        assert_eq!(
+            rule.exec(&table, false, &mut regs, &mut read_stack),
+            Ok(Some(0x100200))
+        );
+        assert_eq!(regs.sp(), 0x80);
+        assert_eq!(regs.fp(), 0x200);
+        assert_eq!(regs.callee_saved(19), Some(0x1919));
+        assert!(!regs.sp_is_estimate());
+
+        // An exact sp is never moved, even if fp doesn't point to the frame record,
+        // e.g. because the function uses x29 as a general-purpose register.
+        let mut regs = UnwindRegsAarch64::new(0x100300, 0x30, 0x40);
+        assert_eq!(
+            rule.exec(&table, false, &mut regs, &mut read_stack),
+            Ok(Some(0xdead))
+        );
+        assert_eq!(regs.sp(), 0x70);
+    }
+
+    #[test]
+    fn test_estimated_sp_is_not_anchored_on_implausible_fp() {
+        let stack = [0x100200; 16];
+        let mut read_stack = |addr| Ok(stack[(addr / 8) as usize]);
+        let rule = UnwindRuleAarch64::from(FRAME_RECORD_AT_SP);
+        let table = RuleTableAarch64::default();
+        // fp is zero, below sp, or not 16-byte aligned.
+        for (sp, fp) in [(0x10, 0x0), (0x10, 0x8), (0x0, 0x18)] {
+            let mut regs = UnwindRegsAarch64::new(0x100300, sp, fp);
+            regs.set_sp_is_estimate(true);
+            assert_eq!(
+                rule.exec(&table, false, &mut regs, &mut read_stack),
+                Ok(Some(0x100200))
+            );
+            assert_eq!(regs.sp(), sp + 0x40);
+            assert!(regs.sp_is_estimate());
+        }
+    }
+
+    #[test]
+    fn test_sp_stays_an_estimate_until_anchored() {
+        // A frameless function between the frame pointer step and the function with
+        // the frame record keeps fp, so the frame record can still be found.
+        let mut stack = [0; 24];
+        stack[0x38 / 8] = 0x100200;
+        stack[0x60 / 8] = 0x400;
+        stack[0x68 / 8] = 0x100100;
+        let mut read_stack = |addr| Ok(stack[(addr / 8) as usize]);
+        let table = RuleTableAarch64::default();
+        let mut regs = UnwindRegsAarch64::new(0x100300, 0x30, 0x60);
+        regs.set_sp_is_estimate(true);
+
+        let frameless = UnwindRuleAarch64::from(FrameRuleAarch64::OffsetSpAndRestoreLr {
+            sp_offset_by_16: 1,
+            lr_storage_offset_from_sp_by_8: 1,
+        });
+        assert_eq!(
+            frameless.exec(&table, false, &mut regs, &mut read_stack),
+            Ok(Some(0x100200))
+        );
+        assert_eq!(regs.sp(), 0x40);
+        assert!(regs.sp_is_estimate());
+
+        let rule = UnwindRuleAarch64::from(FRAME_RECORD_AT_SP);
+        assert_eq!(
+            rule.exec(&table, false, &mut regs, &mut read_stack),
+            Ok(Some(0x100100))
+        );
+        assert_eq!(regs.sp(), 0xa0);
+        assert!(!regs.sp_is_estimate());
     }
 }
