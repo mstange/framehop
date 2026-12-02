@@ -60,6 +60,15 @@ pub trait Unwinder: Clone {
     /// to make an educated guess at a pointer authentication mask for Aarch64 return addresses.
     fn max_known_code_address(&self) -> u64;
 
+    /// Returns whether `address` is inside the address range of one of the added modules.
+    ///
+    /// Return addresses that were found by frame pointer unwinding, through code without
+    /// unwind information, can be stack values that aren't return addresses. Such a value
+    /// is often outside all modules, so callers can use this method to discard it.
+    /// JIT code is outside all modules too, so this check is only useful if the
+    /// process has no JIT code or if the caller knows the JIT code's address ranges.
+    fn is_address_in_module(&self, address: u64) -> bool;
+
     /// Unwind a single frame, to recover the caller's address and register values.
     /// This is the main entry point for unwinding.
     ///
@@ -424,6 +433,10 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
 
     pub fn max_known_code_address(&self) -> u64 {
         self.modules.last().map_or(0, |m| m.avma_range.end)
+    }
+
+    pub fn is_address_in_module(&self, address: u64) -> bool {
+        self.find_module_for_address(address).is_some()
     }
 
     fn find_module_for_address(&self, address: u64) -> Option<(&Module<D>, u32)> {
@@ -1420,6 +1433,7 @@ mod module_lookup_tests {
                     .find_module_for_address(addr)
                     .map(|(m, _)| m.avma_range.start);
                 assert_eq!(found, expected, "lookup of {addr:#x}");
+                assert_eq!(unw.is_address_in_module(addr), expected.is_some());
             }
         }
         assert_eq!(
