@@ -54,13 +54,9 @@ Framehop achieves this speed in the following ways:
 
 Furthermore, adding a module is fast too because framehop only does minimal up-front parsing and processing - really, the only thing it does is to create the index of FDE offsets for `.eh_frame` / `.debug_frame`.
 
-## Current State and Roadmap
+## Current State
 
-Framehop is still a work in progress. Its API is subject to change. The API churn probably won't quieten down at least until we have one or two 32 bit architectures implemented.
-
-That said, framehop works remarkably well on the supported platforms, and is definitely worth a try if you can stomach the frequent API breakages. Please file issues if you run into any trouble or have suggestions.
-
-Eventually I'd like to use framehop as a replacement for Lul in the Gecko profiler (Firefox's built-in profiler). For that we'll also want to add x86 support (for 32 bit Windows and Linux) and EHABI / EXIDX support (for 32 bit ARM Android).
+Framehop works well on the supported platforms. Its API still changes between releases, and each release with breaking changes bumps the minor version. Please file issues if you run into any trouble or have suggestions.
 
 ## Example
 
@@ -68,7 +64,7 @@ Eventually I'd like to use framehop as a replacement for Lul in the Gecko profil
 use framehop::aarch64::{CacheAarch64, UnwindRegsAarch64, UnwinderAarch64};
 use framehop::{ExplicitModuleSectionInfo, FrameAddress, Module};
 
-let mut cache = CacheAarch64::<_>::new();
+let mut cache = CacheAarch64::new();
 let mut unwinder = UnwinderAarch64::new();
 
 let module = Module::new(
@@ -145,8 +141,8 @@ I used these tools very frequently:
 
 Licensed under either of
 
-  * Apache License, Version 2.0 ([`LICENSE-APACHE`](./LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
-  * MIT license ([`LICENSE-MIT`](./LICENSE-MIT) or http://opensource.org/licenses/MIT)
+  * Apache License, Version 2.0 (`LICENSE-APACHE` or <http://www.apache.org/licenses/LICENSE-2.0>)
+  * MIT license (`LICENSE-MIT` or <http://opensource.org/licenses/MIT>)
 
 at your option.
 
