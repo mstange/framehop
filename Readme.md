@@ -5,7 +5,7 @@
 
 Framehop is a stack frame unwinder written in 100% Rust. It produces high quality stacks at high speed, on multiple platforms and architectures, without an expensive pre-processing step for unwind information. This makes it suitable for sampling profilers.
 
-It currently supports unwinding x86_64 and aarch64, with unwind information formats commonly used on Windows, macOS, Linux and Android.
+It currently supports unwinding x86_64 and aarch64, with unwind information formats commonly used on Windows, macOS, Linux and Android, and riscv64 on Linux.
 
 You give framehop register values, stack memory and unwind data, and framehop produces a list of return addresses.
 
@@ -31,7 +31,7 @@ In turn, framehop solves the following problems:
    - DWARF CFI in `.debug_frame`
    - PE unwind info in `.pdata`, `.rdata` and `.xdata` (for Windows x86_64)
  - It supports correct unwinding even when the program is interrupted inside a function prologue or epilogue. On macOS, it has to analyze assembly instructions in order to do this.
- - On x86_64 and aarch64, it falls back to frame pointer unwinding if it cannot find unwind information for an address.
+ - On all supported architectures, it falls back to frame pointer unwinding if it cannot find unwind information for an address.
  - It caches the unwind rule for each address in a fixed-size cache, so that repeated unwinding from the same address is even faster.
  - It generates binary search indexes for unwind information formats which don't have them. Specifically, for `.debug_frame` and for `.eh_frame` without `.eh_frame_hdr`.
  - It does a reasonable job of detecting the end of the stack, so that you can differentiate between properly terminated stacks and prematurely truncated stacks.
