@@ -987,6 +987,19 @@ pub struct ExplicitModuleSectionInfo<D> {
     pub text_segment_svma: Option<Range<u64>>,
     /// The data of the `__TEXT` segment of mach-O binaries, if available.
     pub text_segment: Option<D>,
+    /// The data of the `.pdata` section of PE binaries, which lists the functions and
+    /// their unwind information.
+    pub pdata: Option<D>,
+    /// The address range of the `.rdata` section of PE binaries.
+    pub rdata_svma: Option<Range<u64>>,
+    /// The data of the `.rdata` section of PE binaries. Unwind information can be stored
+    /// in this section.
+    pub rdata: Option<D>,
+    /// The address range of the `.xdata` section of PE binaries.
+    pub xdata_svma: Option<Range<u64>>,
+    /// The data of the `.xdata` section of PE binaries. Unwind information can be stored
+    /// in this section.
+    pub xdata: Option<D>,
 }
 
 impl<D> ModuleSectionInfo<D> for ExplicitModuleSectionInfo<D>
@@ -1005,6 +1018,8 @@ where
             b"__eh_frame" | b".eh_frame" => self.eh_frame_svma.clone(),
             b"__eh_frame_hdr" | b".eh_frame_hdr" => self.eh_frame_hdr_svma.clone(),
             b"__got" | b".got" => self.got_svma.clone(),
+            b".rdata" => self.rdata_svma.clone(),
+            b".xdata" => self.xdata_svma.clone(),
             _ => None,
         }
     }
@@ -1015,6 +1030,9 @@ where
             b"__eh_frame" | b".eh_frame" => self.eh_frame.take(),
             b"__eh_frame_hdr" | b".eh_frame_hdr" => self.eh_frame_hdr.take(),
             b"__debug_frame" | b".debug_frame" => self.debug_frame.take(),
+            b".pdata" => self.pdata.take(),
+            b".rdata" => self.rdata.take(),
+            b".xdata" => self.xdata.take(),
             _ => None,
         }
     }
@@ -1380,5 +1398,35 @@ mod module_lookup_tests {
             unw.max_known_code_address(),
             reference.last().unwrap() + 0x100
         );
+    }
+}
+
+#[cfg(all(test, feature = "pe"))]
+mod pe_section_info_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_pdata_selects_pe_unwind_info_with_rva_ranges() {
+        let mut section_info = ExplicitModuleSectionInfo {
+            base_svma: 0x1_4000_0000,
+            text_svma: Some(0x1_4000_1000..0x1_4000_2000),
+            text: Some(vec![0xc3]),
+            pdata: Some(vec![]),
+            xdata_svma: Some(0x1_4000_3000..0x1_4000_3100),
+            xdata: Some(vec![1, 2]),
+            eh_frame: Some(vec![]),
+            ..Default::default()
+        };
+        let ModuleUnwindDataInternal::PeUnwindInfo {
+            rdata, xdata, text, ..
+        } = ModuleUnwindDataInternal::new(&mut section_info)
+        else {
+            panic!("expected PE unwind info");
+        };
+        assert!(rdata.is_none());
+        let xdata = xdata.unwrap();
+        assert_eq!(xdata.rva_range, 0x3000..0x3100);
+        assert_eq!(&xdata.data[..], &[1, 2]);
+        assert_eq!(text.unwrap().rva_range, 0x1000..0x2000);
     }
 }
