@@ -1,10 +1,9 @@
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use fallible_iterator::FallibleIterator;
 use gimli::{EndianSlice, LittleEndian};
 
-use crate::arch::Arch;
+use crate::arch::{Arch, ArchRules};
 use crate::cache::{AllocationPolicy, Cache};
 use crate::dwarf::{DwarfCfiIndex, DwarfUnwinder, DwarfUnwinding, UnwindSectionType};
 use crate::error::{Error, UnwinderError};
@@ -25,121 +24,6 @@ use core::marker::PhantomData;
 use core::ops::{Deref, Range};
 use core::sync::atomic::Ordering;
 
-/// Unwinder is the trait that each CPU architecture's concrete unwinder type implements.
-/// This trait's methods are what let you do the actual unwinding.
-pub trait Unwinder: Clone {
-    /// The unwind registers type for the targeted CPU architecture.
-    type UnwindRegs;
-
-    /// The unwind cache for the targeted CPU architecture.
-    /// This is an associated type because the cache stores unwind rules, whose concrete
-    /// type depends on the CPU arch, and because the cache can support different allocation
-    /// policies.
-    type Cache;
-
-    /// The module type. This is an associated type because the concrete type varies
-    /// depending on the type you use to give the module access to the unwind section data.
-    type Module;
-
-    /// Add a module that's loaded in the profiled process. This is how you provide unwind
-    /// information and address ranges.
-    ///
-    /// This should be called whenever a new module is loaded into the process.
-    fn add_module(&mut self, module: Self::Module);
-
-    /// Remove a module that was added before using `add_module`, keyed by the start
-    /// address of that module's address range. If no match is found, the call is ignored.
-    /// This should be called whenever a module is unloaded from the process.
-    fn remove_module(&mut self, module_avma_range_start: u64);
-
-    /// Returns the highest code address that is known in this process based on the module
-    /// address ranges. Returns 0 if no modules have been added.
-    ///
-    /// This method can be used together with
-    /// [`PtrAuthMask::from_max_known_address`](crate::aarch64::PtrAuthMask::from_max_known_address)
-    /// to make an educated guess at a pointer authentication mask for Aarch64 return addresses.
-    fn max_known_code_address(&self) -> u64;
-
-    /// Returns whether `address` is inside the address range of one of the added modules.
-    ///
-    /// Return addresses that were found by frame pointer unwinding, through code without
-    /// unwind information, can be stack values that aren't return addresses. Such a value
-    /// is often outside all modules, so callers can use this method to discard it.
-    /// JIT code is outside all modules too, so this check is only useful if the
-    /// process has no JIT code or if the caller knows the JIT code's address ranges.
-    fn is_address_in_module(&self, address: u64) -> bool;
-
-    /// Unwind a single frame, to recover the caller's address and register values.
-    /// This is the main entry point for unwinding.
-    ///
-    /// Returns the address to unwind the caller with, or `None` at the end of the stack.
-    /// Pass it to the next call unchanged. It is usually a
-    /// [`FrameAddress::ReturnAddress`]. After a signal frame, it is a
-    /// [`FrameAddress::InstructionPointer`], because the caller was interrupted there and
-    /// did not call anything.
-    ///
-    /// The stack pointer of a signal frame's caller can be lower than the signal frame's,
-    /// because a signal handler can run on its own stack. So the stack pointer does not
-    /// bound a walk that crosses signal frames, and a loop that calls this method needs a
-    /// limit on their number. [`iter_frames`](Self::iter_frames) has one.
-    ///
-    /// Signal frames are recognized on x86-64, from DWARF CFI that marks them. If that CFI
-    /// cannot be evaluated, the frame is unwound with the fallback rule, like any other.
-    fn unwind_frame<F>(
-        &self,
-        address: FrameAddress,
-        regs: &mut Self::UnwindRegs,
-        cache: &mut Self::Cache,
-        read_stack: &mut F,
-    ) -> Result<Option<FrameAddress>, Error>
-    where
-        F: FnMut(u64) -> Result<u64, ()>;
-
-    /// Unwind a single frame with a module that the caller has looked up, without an
-    /// unwinder instance.
-    ///
-    /// This is for callers that keep their own module list instead of adding modules
-    /// to an unwinder. For example, a profiler that unwinds in a signal handler while
-    /// other threads load and unload code can keep its modules in a data structure
-    /// that it can update without blocking or copying the whole list.
-    ///
-    /// `module` must be the module that contains `address.address_for_lookup()`, or
-    /// `None` if no module contains it. If the address is outside of the given module,
-    /// the module is ignored. Without a module, the fallback rule is used, which on
-    /// both architectures unwinds using the frame pointer.
-    ///
-    /// Rules for addresses in a module are cached under that module's key. Clones of
-    /// a module share the key, so one cache can be used with this method and with
-    /// [`unwind_frame`](Unwinder::unwind_frame) on any unwinder. The fallback rule is
-    /// not cached.
-    ///
-    /// The returned address is as for [`unwind_frame`](Unwinder::unwind_frame), including
-    /// after signal frames.
-    fn unwind_frame_with_module<F>(
-        module: Option<&Self::Module>,
-        address: FrameAddress,
-        regs: &mut Self::UnwindRegs,
-        cache: &mut Self::Cache,
-        read_stack: &mut F,
-    ) -> Result<Option<FrameAddress>, Error>
-    where
-        F: FnMut(u64) -> Result<u64, ()>;
-
-    /// Return an iterator that unwinds frame by frame until the end of the stack is found.
-    fn iter_frames<'u, 'c, 'r, F>(
-        &'u self,
-        pc: u64,
-        regs: Self::UnwindRegs,
-        cache: &'c mut Self::Cache,
-        read_stack: &'r mut F,
-    ) -> UnwindIterator<'u, 'c, 'r, Self, F>
-    where
-        F: FnMut(u64) -> Result<u64, ()>,
-    {
-        UnwindIterator::new(self, pc, regs, cache, read_stack)
-    }
-}
-
 /// An iterator for unwinding the entire stack, starting from the initial register values.
 ///
 /// The first yielded frame is the instruction pointer. Subsequent addresses are return
@@ -150,25 +34,18 @@ pub trait Unwinder: Clone {
 /// stack was truncated prematurely. If it thinks that it successfully found the root
 /// function, it will complete with `Ok(None)`, otherwise it will complete with `Err(...)`.
 /// However, the detection does not work in all cases, so you should expect `Err(...)` to
-/// be returned even during normal operation. As a result, it is not recommended to use
-/// this iterator as a `FallibleIterator`, because you might lose the entire stack if the
-/// last iteration returns `Err(...)`.
+/// be returned even during normal operation. Keep the frames that were yielded before
+/// the error.
 ///
-/// Lifetimes:
-///
-///  - `'u`: The lifetime of the [`Unwinder`].
-///  - `'c`: The lifetime of the unwinder cache.
-///  - `'r`: The lifetime of the exclusive access to the `read_stack` callback.
-pub struct UnwindIterator<'u, 'c, 'r, U: Unwinder, F: FnMut(u64) -> Result<u64, ()>> {
-    unwinder: &'u U,
+/// Create it with [`Unwinder::iter_frames`]. It borrows the unwinder, the cache and the
+/// `read_stack` callback for the lifetime `'a`.
+pub struct UnwindIterator<'a, A: Arch, D, P: AllocationPolicy, F: FnMut(u64) -> Result<u64, ()>> {
+    unwinder: &'a Unwinder<A, D>,
     state: UnwindIteratorState,
-    regs: U::UnwindRegs,
-    cache: &'c mut U::Cache,
-    read_stack: &'r mut F,
+    regs: A::UnwindRegs,
+    cache: &'a mut Cache<A, P>,
+    read_stack: &'a mut F,
     interrupted_frames: usize,
-    /// Whether `next()` has stepped out of a frame. The state can't tell, because the
-    /// caller of a signal frame is an instruction pointer, like the first frame.
-    stepped: bool,
 }
 
 /// The most interrupted frames that an [`UnwindIterator`] yields. The stack pointer may move
@@ -181,14 +58,19 @@ enum UnwindIteratorState {
     Done,
 }
 
-impl<'u, 'c, 'r, U: Unwinder, F: FnMut(u64) -> Result<u64, ()>> UnwindIterator<'u, 'c, 'r, U, F> {
-    /// Create a new iterator. You'd usually use [`Unwinder::iter_frames`] instead.
-    pub fn new(
-        unwinder: &'u U,
+impl<'a, A, D, P, F> UnwindIterator<'a, A, D, P, F>
+where
+    A: Arch,
+    D: Deref<Target = [u8]>,
+    P: AllocationPolicy,
+    F: FnMut(u64) -> Result<u64, ()>,
+{
+    fn new(
+        unwinder: &'a Unwinder<A, D>,
         pc: u64,
-        regs: U::UnwindRegs,
-        cache: &'c mut U::Cache,
-        read_stack: &'r mut F,
+        regs: A::UnwindRegs,
+        cache: &'a mut Cache<A, P>,
+        read_stack: &'a mut F,
     ) -> Self {
         Self {
             unwinder,
@@ -197,18 +79,23 @@ impl<'u, 'c, 'r, U: Unwinder, F: FnMut(u64) -> Result<u64, ()>> UnwindIterator<'
             cache,
             read_stack,
             interrupted_frames: 0,
-            stepped: false,
         }
     }
 }
 
-impl<U: Unwinder, F: FnMut(u64) -> Result<u64, ()>> UnwindIterator<'_, '_, '_, U, F> {
+impl<A, D, P, F> UnwindIterator<'_, A, D, P, F>
+where
+    A: Arch,
+    D: Deref<Target = [u8]>,
+    P: AllocationPolicy,
+    F: FnMut(u64) -> Result<u64, ()>,
+{
     /// Yield the next frame in the stack.
     ///
     /// The first frame is `Ok(Some(FrameAddress::InstructionPointer(...)))`.
     /// Subsequent frames are `Ok(Some(FrameAddress::ReturnAddress(...)))`, except for a
     /// frame that a signal interrupted, which is again an instruction pointer.
-    /// The 65th interrupted frame is an error.
+    /// The 65th interrupted frame is an [`Error::TooManyInterruptedFrames`].
     ///
     /// If a root function has been reached, this iterator completes with `Ok(None)`.
     /// Otherwise it completes with `Err(...)`, usually indicating that a certain stack
@@ -221,14 +108,8 @@ impl<U: Unwinder, F: FnMut(u64) -> Result<u64, ()>> UnwindIterator<'_, '_, '_, U
                 return Ok(Some(FrameAddress::InstructionPointer(pc)));
             }
             UnwindIteratorState::Unwinding(address) => {
-                let next = self.unwinder.unwind_frame(
-                    address,
-                    &mut self.regs,
-                    self.cache,
-                    self.read_stack,
-                )?;
-                self.stepped = true;
-                next
+                self.unwinder
+                    .unwind_frame(address, &mut self.regs, self.cache, self.read_stack)?
             }
             UnwindIteratorState::Done => return Ok(None),
         };
@@ -237,7 +118,7 @@ impl<U: Unwinder, F: FnMut(u64) -> Result<u64, ()>> UnwindIterator<'_, '_, '_, U
                 if !address.is_return_address() {
                     if self.interrupted_frames == MAX_INTERRUPTED_FRAMES {
                         self.state = UnwindIteratorState::Done;
-                        return Err(Error::DidNotAdvance);
+                        return Err(Error::TooManyInterruptedFrames);
                     }
                     self.interrupted_frames += 1;
                 }
@@ -252,47 +133,13 @@ impl<U: Unwinder, F: FnMut(u64) -> Result<u64, ()>> UnwindIterator<'_, '_, '_, U
     }
 }
 
-impl<U: Unwinder, F: FnMut(u64) -> Result<u64, ()>> UnwindIterator<'_, '_, '_, U, F> {
+impl<A: Arch, D, P: AllocationPolicy, F: FnMut(u64) -> Result<u64, ()>>
+    UnwindIterator<'_, A, D, P, F>
+{
     /// The current register values. After `next()` has returned a frame, these are the
     /// (recovered) register values of that frame.
-    pub fn regs(&self) -> &U::UnwindRegs {
+    pub fn regs(&self) -> &A::UnwindRegs {
         &self.regs
-    }
-}
-
-impl<U, F> UnwindIterator<'_, '_, '_, U, F>
-where
-    U: Unwinder<UnwindRegs = crate::aarch64::UnwindRegsAarch64>,
-    F: FnMut(u64) -> Result<u64, ()>,
-{
-    /// The val_expression values of the frame that was stepped by the most recent call
-    /// to `next()`, for example the dex pc of an Android ART interpreter frame.
-    ///
-    /// When `next()` returns frame `n + 1` (a return address), the unwinder has just
-    /// stepped out of frame `n`, and this method returns the values of frame `n`.
-    /// It returns nothing after the first call to `next()` (which returns the
-    /// instruction pointer without stepping). If `next()` returned `Ok(None)`, these
-    /// are the values of the last frame, i.e. the one whose step ended the iteration.
-    ///
-    /// See [`UnwindRegsAarch64::val_expression_values`](crate::aarch64::UnwindRegsAarch64::val_expression_values).
-    pub fn last_val_expression_values(
-        &self,
-    ) -> impl Iterator<Item = crate::aarch64::ValExpressionValue> + '_ {
-        self.stepped
-            .then_some(&self.regs)
-            .into_iter()
-            .flat_map(|regs| regs.val_expression_values())
-    }
-}
-
-impl<U: Unwinder, F: FnMut(u64) -> Result<u64, ()>> FallibleIterator
-    for UnwindIterator<'_, '_, '_, U, F>
-{
-    type Item = FrameAddress;
-    type Error = Error;
-
-    fn next(&mut self) -> Result<Option<FrameAddress>, Error> {
-        self.next()
     }
 }
 
@@ -350,24 +197,37 @@ fn to_return_address(return_address: Option<u64>) -> Result<Option<FrameAddress>
 cfg_if::cfg_if! {
     if #[cfg(all(feature = "macho", feature = "pe"))] {
         pub trait Unwinding:
-            Arch + DwarfUnwinding + InstructionAnalysis + CompactUnwindInfoUnwinding + PeUnwinding {}
-        impl<T: Arch + DwarfUnwinding + InstructionAnalysis + CompactUnwindInfoUnwinding + PeUnwinding>
+            ArchRules + DwarfUnwinding + InstructionAnalysis + CompactUnwindInfoUnwinding + PeUnwinding {}
+        impl<T: ArchRules + DwarfUnwinding + InstructionAnalysis + CompactUnwindInfoUnwinding + PeUnwinding>
             Unwinding for T {}
     } else if #[cfg(feature = "macho")] {
         pub trait Unwinding:
-            Arch + DwarfUnwinding + InstructionAnalysis + CompactUnwindInfoUnwinding {}
-        impl<T: Arch + DwarfUnwinding + InstructionAnalysis + CompactUnwindInfoUnwinding> Unwinding for T {}
+            ArchRules + DwarfUnwinding + InstructionAnalysis + CompactUnwindInfoUnwinding {}
+        impl<T: ArchRules + DwarfUnwinding + InstructionAnalysis + CompactUnwindInfoUnwinding> Unwinding for T {}
     } else if #[cfg(feature = "pe")] {
         pub trait Unwinding:
-            Arch + DwarfUnwinding + InstructionAnalysis  + PeUnwinding {}
-        impl<T: Arch + DwarfUnwinding + InstructionAnalysis + PeUnwinding> Unwinding for T {}
+            ArchRules + DwarfUnwinding + InstructionAnalysis  + PeUnwinding {}
+        impl<T: ArchRules + DwarfUnwinding + InstructionAnalysis + PeUnwinding> Unwinding for T {}
     } else {
-        pub trait Unwinding: Arch + DwarfUnwinding + InstructionAnalysis {}
-        impl<T: Arch + DwarfUnwinding + InstructionAnalysis> Unwinding for T {}
+        pub trait Unwinding: ArchRules + DwarfUnwinding + InstructionAnalysis {}
+        impl<T: ArchRules + DwarfUnwinding + InstructionAnalysis> Unwinding for T {}
     }
 }
 
-pub struct UnwinderInternal<D, A, P> {
+/// The unwinder for a process. It has the list of the modules which are loaded in the
+/// process, and it unwinds stacks with their unwind information.
+///
+/// The aliases [`UnwinderAarch64`](crate::aarch64::UnwinderAarch64),
+/// [`UnwinderX86_64`](crate::x86_64::UnwinderX86_64) and
+/// [`UnwinderNative`](crate::UnwinderNative) name this type for one architecture.
+///
+/// Type arguments:
+///
+///  - `A`: The CPU [`Arch`].
+///  - `D`: The type for unwind section data in the modules. See [`Module`].
+///
+/// The [`AllocationPolicy`] is a type argument of the [`Cache`] instead.
+pub struct Unwinder<A, D> {
     /// sorted by avma_range.start
     modules: Vec<Module<D>>,
     /// The avma_range.start of each module in `modules`. Finding a module searches this
@@ -375,38 +235,40 @@ pub struct UnwinderInternal<D, A, P> {
     /// lines.
     module_starts: Vec<u64>,
     _arch: PhantomData<A>,
-    _allocation_policy: PhantomData<P>,
 }
 
-impl<D, A, P> Default for UnwinderInternal<D, A, P> {
+impl<A, D> Default for Unwinder<A, D> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<D, A, P> Clone for UnwinderInternal<D, A, P> {
+impl<A, D> Clone for Unwinder<A, D> {
     fn clone(&self) -> Self {
         Self {
             modules: self.modules.clone(),
             module_starts: self.module_starts.clone(),
             _arch: PhantomData,
-            _allocation_policy: PhantomData,
         }
     }
 }
 
-impl<D, A, P> UnwinderInternal<D, A, P> {
+impl<A, D> Unwinder<A, D> {
+    /// Create an unwinder for a process.
     pub fn new() -> Self {
         Self {
             modules: Vec::new(),
             module_starts: Vec::new(),
             _arch: PhantomData,
-            _allocation_policy: PhantomData,
         }
     }
 }
 
-impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInternal<D, A, P> {
+impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
+    /// Add a module that's loaded in the profiled process. This is how you provide unwind
+    /// information and address ranges.
+    ///
+    /// This should be called whenever a new module is loaded into the process.
     pub fn add_module(&mut self, module: Module<D>) {
         let start = module.avma_range.start;
         let insertion_index = match self.module_starts.binary_search(&start) {
@@ -420,6 +282,9 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
         self.module_starts.insert(insertion_index, start);
     }
 
+    /// Remove a module that was added before using `add_module`, keyed by the start
+    /// address of that module's address range. If no match is found, the call is ignored.
+    /// This should be called whenever a module is unloaded from the process.
     pub fn remove_module(&mut self, module_address_range_start: u64) {
         if let Ok(index) = self
             .module_starts
@@ -431,12 +296,39 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
         };
     }
 
+    /// Returns the highest code address that is known in this process based on the module
+    /// address ranges. Returns 0 if no modules have been added.
+    ///
+    /// This method can be used together with
+    /// [`PtrAuthMask::from_max_known_address`](crate::aarch64::PtrAuthMask::from_max_known_address)
+    /// to make an educated guess at a pointer authentication mask for Aarch64 return addresses.
     pub fn max_known_code_address(&self) -> u64 {
         self.modules.last().map_or(0, |m| m.avma_range.end)
     }
 
+    /// Returns whether `address` is inside the address range of one of the added modules.
+    ///
+    /// Return addresses that were found by frame pointer unwinding, through code without
+    /// unwind information, can be stack values that aren't return addresses. Such a value
+    /// is often outside all modules, so callers can use this method to discard it.
+    /// JIT code is outside all modules too, so this check is only useful if the
+    /// process has no JIT code or if the caller knows the JIT code's address ranges.
     pub fn is_address_in_module(&self, address: u64) -> bool {
         self.find_module_for_address(address).is_some()
+    }
+
+    /// Return an iterator that unwinds frame by frame until the end of the stack is found.
+    pub fn iter_frames<'a, P: AllocationPolicy, F>(
+        &'a self,
+        pc: u64,
+        regs: A::UnwindRegs,
+        cache: &'a mut Cache<A, P>,
+        read_stack: &'a mut F,
+    ) -> UnwindIterator<'a, A, D, P, F>
+    where
+        F: FnMut(u64) -> Result<u64, ()>,
+    {
+        UnwindIterator::new(self, pc, regs, cache, read_stack)
     }
 
     fn find_module_for_address(&self, address: u64) -> Option<(&Module<D>, u32)> {
@@ -450,11 +342,27 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
         Some((module, module.relative_address(address)?))
     }
 
-    pub fn unwind_frame<F>(
+    /// Unwind a single frame, to recover the caller's address and register values.
+    /// This is the main entry point for unwinding.
+    ///
+    /// Returns the address to unwind the caller with, or `None` at the end of the stack.
+    /// Pass it to the next call unchanged. It is usually a
+    /// [`FrameAddress::ReturnAddress`]. After a signal frame, it is a
+    /// [`FrameAddress::InstructionPointer`], because the caller was interrupted there and
+    /// did not call anything.
+    ///
+    /// The stack pointer of a signal frame's caller can be lower than the signal frame's,
+    /// because a signal handler can run on its own stack. So the stack pointer does not
+    /// bound a walk that crosses signal frames, and a loop that calls this method needs a
+    /// limit on their number. [`iter_frames`](Self::iter_frames) has one.
+    ///
+    /// Signal frames are recognized on x86-64, from DWARF CFI that marks them. If that CFI
+    /// cannot be evaluated, the frame is unwound with the fallback rule, like any other.
+    pub fn unwind_frame<P: AllocationPolicy, F>(
         &self,
         address: FrameAddress,
         regs: &mut A::UnwindRegs,
-        cache: &mut Cache<A::UnwindRule, P>,
+        cache: &mut Cache<A, P>,
         read_stack: &mut F,
     ) -> Result<Option<FrameAddress>, Error>
     where
@@ -464,11 +372,34 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
         Self::unwind_frame_in_module(module, address, regs, cache, read_stack)
     }
 
-    pub fn unwind_frame_with_module<F>(
+    /// Unwind a single frame with a module that the caller has looked up, without an
+    /// unwinder instance.
+    ///
+    /// This is for callers that keep their own module list instead of adding modules
+    /// to an unwinder. For example, a profiler that unwinds in a signal handler while
+    /// other threads load and unload code can keep its modules in a data structure
+    /// that it can update without blocking or copying the whole list.
+    ///
+    /// `module` must be the module that contains `address.address_for_lookup()`, or
+    /// `None` if no module contains it. If the address is outside of the given module,
+    /// the module is ignored. Without a module, the fallback rule is used, which on
+    /// both architectures unwinds using the frame pointer.
+    ///
+    /// Rules for addresses in a module are cached under that module's key. Clones of
+    /// a module share the key, so one cache can be used with this method and with
+    /// [`unwind_frame`](Self::unwind_frame) on any unwinder. The fallback rule is
+    /// not cached.
+    ///
+    /// The returned address is as for [`unwind_frame`](Self::unwind_frame), including
+    /// after signal frames.
+    ///
+    /// The type arguments are inferred from the module and the cache, so you can call
+    /// this as `Unwinder::unwind_frame_with_module(module, address, regs, cache, read_stack)`.
+    pub fn unwind_frame_with_module<P: AllocationPolicy, F>(
         module: Option<&Module<D>>,
         address: FrameAddress,
         regs: &mut A::UnwindRegs,
-        cache: &mut Cache<A::UnwindRule, P>,
+        cache: &mut Cache<A, P>,
         read_stack: &mut F,
     ) -> Result<Option<FrameAddress>, Error>
     where
@@ -481,11 +412,11 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
 
     /// Unwinds with `module`, the module that contains `address` and the relative lookup
     /// address in it, or with the fallback rule if there is no such module.
-    fn unwind_frame_in_module<F>(
+    fn unwind_frame_in_module<P: AllocationPolicy, F>(
         module: Option<(&Module<D>, u32)>,
         address: FrameAddress,
         regs: &mut A::UnwindRegs,
-        cache: &mut Cache<A::UnwindRule, P>,
+        cache: &mut Cache<A, P>,
         read_stack: &mut F,
     ) -> Result<Option<FrameAddress>, Error>
     where
@@ -548,12 +479,12 @@ impl<D: Deref<Target = [u8]>, A: Unwinding, P: AllocationPolicy> UnwinderInterna
         to_return_address(return_address)
     }
 
-    fn unwind_frame_impl<F>(
+    fn unwind_frame_impl<P: AllocationPolicy, F>(
         module: &Module<D>,
         address: FrameAddress,
         rel_lookup_address: u32,
         regs: &mut A::UnwindRegs,
-        cache: &mut Cache<A::UnwindRule, P>,
+        cache: &mut Cache<A, P>,
         read_stack: &mut F,
     ) -> Result<UnwindResult<A::UnwindRule>, UnwinderError>
     where
@@ -1012,12 +943,13 @@ pub struct ExplicitModuleSectionInfo<D> {
     /// The address range of the `__text` or `.text` section. This is where most of the compiled
     /// code is stored.
     ///
-    /// This is used to detect whether we need to do instruction analysis for an address.
+    /// This is used to resolve text-relative addresses in DWARF CFI, and together with
+    /// `text` to analyze instructions.
     pub text_svma: Option<Range<u64>>,
     /// The data of the `__text` or `.text` section. This is where most of the compiled code is
     /// stored. For mach-O binaries, this does not need to be supplied if `text_segment` is supplied.
     ///
-    /// This is used to handle function prologues and epilogues in some cases.
+    /// This is used to handle function prologues and epilogues on macOS and Windows.
     pub text: Option<D>,
     /// The address range of the mach-O `__stubs` section. Contains small pieces of
     /// executable code for calling imported functions. Code inside this section is not
@@ -1059,6 +991,19 @@ pub struct ExplicitModuleSectionInfo<D> {
     pub text_segment_svma: Option<Range<u64>>,
     /// The data of the `__TEXT` segment of mach-O binaries, if available.
     pub text_segment: Option<D>,
+    /// The data of the `.pdata` section of PE binaries, which lists the functions and
+    /// their unwind information.
+    pub pdata: Option<D>,
+    /// The address range of the `.rdata` section of PE binaries.
+    pub rdata_svma: Option<Range<u64>>,
+    /// The data of the `.rdata` section of PE binaries. Unwind information can be stored
+    /// in this section.
+    pub rdata: Option<D>,
+    /// The address range of the `.xdata` section of PE binaries.
+    pub xdata_svma: Option<Range<u64>>,
+    /// The data of the `.xdata` section of PE binaries. Unwind information can be stored
+    /// in this section.
+    pub xdata: Option<D>,
 }
 
 impl<D> ModuleSectionInfo<D> for ExplicitModuleSectionInfo<D>
@@ -1077,6 +1022,8 @@ where
             b"__eh_frame" | b".eh_frame" => self.eh_frame_svma.clone(),
             b"__eh_frame_hdr" | b".eh_frame_hdr" => self.eh_frame_hdr_svma.clone(),
             b"__got" | b".got" => self.got_svma.clone(),
+            b".rdata" => self.rdata_svma.clone(),
+            b".xdata" => self.xdata_svma.clone(),
             _ => None,
         }
     }
@@ -1087,6 +1034,9 @@ where
             b"__eh_frame" | b".eh_frame" => self.eh_frame.take(),
             b"__eh_frame_hdr" | b".eh_frame_hdr" => self.eh_frame_hdr.take(),
             b"__debug_frame" | b".debug_frame" => self.debug_frame.take(),
+            b".pdata" => self.pdata.take(),
+            b".rdata" => self.rdata.take(),
+            b".xdata" => self.xdata.take(),
             _ => None,
         }
     }
@@ -1105,6 +1055,22 @@ where
 }
 
 impl<D: Deref<Target = [u8]>> Module<D> {
+    /// Create a module. For `.eh_frame` without `.eh_frame_hdr`, and for `.debug_frame`,
+    /// this builds an index of the DWARF CFI.
+    ///
+    ///  - `name`: The name or file path of the module. It is only used for debugging.
+    ///  - `avma_range`: The address range where the module is mapped into the process.
+    ///    Addresses in this range are unwound with this module's unwind information.
+    ///  - `base_avma`: The address in the process which corresponds to
+    ///    [`section_info.base_svma()`](ModuleSectionInfo::base_svma), the base address
+    ///    stated in the module. Addresses in the module's unwind information are
+    ///    translated to the process with the difference between the two. For mach-O and
+    ///    PE, this is the address where the image is loaded. For ELF, whose `base_svma` is zero, this is the load bias. It
+    ///    can be lower than the start of `avma_range`, for example if `avma_range` only
+    ///    covers the executable mapping. Addresses which are 4 GiB or more above
+    ///    `base_avma` are unwound as if they were outside of the module.
+    ///  - `section_info`: The section addresses and data, for example an
+    ///    [`ExplicitModuleSectionInfo`].
     pub fn new(
         name: String,
         avma_range: core::ops::Range<u64>,
@@ -1123,14 +1089,18 @@ impl<D: Deref<Target = [u8]>> Module<D> {
         }
     }
 
+    /// The address range where this module is mapped into the process.
     pub fn avma_range(&self) -> core::ops::Range<u64> {
         self.avma_range.clone()
     }
 
+    /// The address in the process which corresponds to the base address stated in the
+    /// module. See [`Module::new`].
     pub fn base_avma(&self) -> u64 {
         self.base_avma
     }
 
+    /// The name or file path which the module was created with.
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -1229,6 +1199,19 @@ mod cache_key_tests {
         // A module created separately has its own rules, even with the same addresses.
         assert_eq!(unwind(&c, &mut cache, 0x1100), (0, 1));
         assert_eq!(unwind(&a, &mut cache, 0x1100), (0, 1));
+    }
+
+    #[test]
+    fn one_unwinder_works_with_both_allocation_policies() {
+        use crate::cache::MustNotAllocateDuringUnwind;
+        let a = unwinder(&[&module(0x1000)]);
+        let mut cache = CacheAarch64::<MustNotAllocateDuringUnwind>::default();
+        let mut read_stack = |_| Err(());
+        let mut regs = UnwindRegsAarch64::new(0x1234, 0x100, 0x200);
+        let address = FrameAddress::from_instruction_pointer(0x1100);
+        let _ = a.unwind_frame(address, &mut regs, &mut cache, &mut read_stack);
+        assert_eq!(cache.stats().total(), 1);
+        assert_eq!(unwind(&a, &mut CacheAarch64::new(), 0x1100), (0, 0));
     }
 
     #[test]
@@ -1331,7 +1314,9 @@ mod unwind_frame_with_module_tests {
         unwind(
             cache,
             |address, regs, cache, read_stack| {
-                Unw::unwind_frame_with_module(module, address, regs, cache, &mut |a| read_stack(a))
+                Unwinder::unwind_frame_with_module(module, address, regs, cache, &mut |a| {
+                    read_stack(a)
+                })
             },
             return_address,
         )
@@ -1391,10 +1376,9 @@ mod unwind_frame_with_module_tests {
 #[cfg(test)]
 mod module_lookup_tests {
     use super::*;
-    use crate::cache::MayAllocateDuringUnwind;
     use crate::x86_64::ArchX86_64;
 
-    type Unw = UnwinderInternal<Vec<u8>, ArchX86_64, MayAllocateDuringUnwind>;
+    type Unw = Unwinder<ArchX86_64, Vec<u8>>;
 
     #[test]
     fn finds_the_module_that_contains_an_address() {
@@ -1440,5 +1424,35 @@ mod module_lookup_tests {
             unw.max_known_code_address(),
             reference.last().unwrap() + 0x100
         );
+    }
+}
+
+#[cfg(all(test, feature = "pe"))]
+mod pe_section_info_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_pdata_selects_pe_unwind_info_with_rva_ranges() {
+        let mut section_info = ExplicitModuleSectionInfo {
+            base_svma: 0x1_4000_0000,
+            text_svma: Some(0x1_4000_1000..0x1_4000_2000),
+            text: Some(vec![0xc3]),
+            pdata: Some(vec![]),
+            xdata_svma: Some(0x1_4000_3000..0x1_4000_3100),
+            xdata: Some(vec![1, 2]),
+            eh_frame: Some(vec![]),
+            ..Default::default()
+        };
+        let ModuleUnwindDataInternal::PeUnwindInfo {
+            rdata, xdata, text, ..
+        } = ModuleUnwindDataInternal::new(&mut section_info)
+        else {
+            panic!("expected PE unwind info");
+        };
+        assert!(rdata.is_none());
+        let xdata = xdata.unwrap();
+        assert_eq!(xdata.rva_range, 0x3000..0x3100);
+        assert_eq!(&xdata.data[..], &[1, 2]);
+        assert_eq!(text.unwrap().rva_range, 0x1000..0x2000);
     }
 }

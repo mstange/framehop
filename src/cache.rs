@@ -1,14 +1,24 @@
 use alloc::boxed::Box;
 
-use crate::{rule_cache::RuleCache, unwind_rule::UnwindRule};
+use crate::arch::Arch;
+use crate::dwarf::RuleTable;
+use crate::rule_cache::RuleCache;
 
 pub use crate::rule_cache::CacheStats;
 
 /// A trait which lets you opt into allocation-free unwinding. The two implementations of
 /// this trait are [`MustNotAllocateDuringUnwind`] and [`MayAllocateDuringUnwind`].
-pub trait AllocationPolicy {
-    type GimliUnwindContextStorage<R: gimli::ReaderOffset>: gimli::UnwindContextStorage<R>;
-    type GimliEvaluationStorage<R: gimli::Reader>: gimli::EvaluationStorage<R>;
+///
+/// This trait is sealed: it cannot be implemented outside of this crate.
+pub trait AllocationPolicy: sealed::AllocationPolicySealed {}
+
+pub(crate) mod sealed {
+    /// The storage which DWARF CFI evaluation uses. This is a separate trait so that
+    /// gimli's types are not part of the public API.
+    pub trait AllocationPolicySealed {
+        type GimliUnwindContextStorage<R: gimli::ReaderOffset>: gimli::UnwindContextStorage<R>;
+        type GimliEvaluationStorage<R: gimli::Reader>: gimli::EvaluationStorage<R>;
+    }
 }
 
 /// Require allocation-free unwinding. This is one of the two [`AllocationPolicy`]
@@ -20,9 +30,7 @@ pub trait AllocationPolicy {
 /// size is not large enough for certain DWARF unwinding tasks.
 pub struct MustNotAllocateDuringUnwind;
 
-/// This is only used in the implementation of [MustNotAllocateDuringUnwind] and
-/// is not intended to be used by the outside world.
-#[doc(hidden)]
+/// The gimli storage of [`MustNotAllocateDuringUnwind`].
 pub struct StoreOnStack;
 
 impl<RO: gimli::ReaderOffset> gimli::UnwindContextStorage<RO> for StoreOnStack {
@@ -36,7 +44,8 @@ impl<R: gimli::Reader> gimli::EvaluationStorage<R> for StoreOnStack {
     type Result = [gimli::Piece<R>; 1];
 }
 
-impl AllocationPolicy for MustNotAllocateDuringUnwind {
+impl AllocationPolicy for MustNotAllocateDuringUnwind {}
+impl sealed::AllocationPolicySealed for MustNotAllocateDuringUnwind {
     type GimliUnwindContextStorage<R: gimli::ReaderOffset> = StoreOnStack;
     type GimliEvaluationStorage<R: gimli::Reader> = StoreOnStack;
 }
@@ -47,7 +56,8 @@ impl AllocationPolicy for MustNotAllocateDuringUnwind {
 /// This is the preferred policy because it saves memory and places no limitations on
 /// DWARF CFI evaluation.
 pub struct MayAllocateDuringUnwind;
-impl AllocationPolicy for MayAllocateDuringUnwind {
+impl AllocationPolicy for MayAllocateDuringUnwind {}
+impl sealed::AllocationPolicySealed for MayAllocateDuringUnwind {
     type GimliUnwindContextStorage<R: gimli::ReaderOffset> = gimli::StoreOnHeap;
     type GimliEvaluationStorage<R: gimli::Reader> = gimli::StoreOnHeap;
 }
@@ -63,15 +73,28 @@ impl AllocationPolicy for MayAllocateDuringUnwind {
 /// unwind context which gimli needs for DWARF CFI evaluation. The rule cache has
 /// 16381 slots, of 24 bytes each on x86_64 and 32 bytes each on aarch64: 384 KiB and
 /// 512 KiB in total.
-pub struct Cache<R: UnwindRule, P: AllocationPolicy = MayAllocateDuringUnwind> {
+///
+/// Type arguments:
+///
+///  - `A`: The CPU [`Arch`].
+///  - `P`: The [`AllocationPolicy`].
+pub struct Cache<A: Arch, P: AllocationPolicy = MayAllocateDuringUnwind> {
     pub(crate) gimli_unwind_context:
         Box<gimli::UnwindContext<usize, P::GimliUnwindContextStorage<usize>>>,
-    pub(crate) rule_cache: RuleCache<R>,
-    pub(crate) rule_table: R::RuleTable,
+    pub(crate) rule_cache: RuleCache<A::UnwindRule>,
+    pub(crate) rule_table: RuleTable<A>,
 }
 
-impl<R: UnwindRule, P: AllocationPolicy> Cache<R, P> {
+impl<A: Arch> Cache<A, MayAllocateDuringUnwind> {
+    /// Create a new cache which may allocate during unwinding. For a cache with
+    /// another [`AllocationPolicy`], use [`Default::default`].
     pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl<A: Arch, P: AllocationPolicy> Default for Cache<A, P> {
+    fn default() -> Self {
         Self {
             gimli_unwind_context: Box::new(gimli::UnwindContext::new_in()),
             rule_cache: RuleCache::new(),
@@ -80,8 +103,9 @@ impl<R: UnwindRule, P: AllocationPolicy> Cache<R, P> {
     }
 }
 
-impl<R: UnwindRule, P: AllocationPolicy> Default for Cache<R, P> {
-    fn default() -> Self {
-        Self::new()
+impl<A: Arch, P: AllocationPolicy> Cache<A, P> {
+    /// Returns a snapshot of the cache usage statistics.
+    pub fn stats(&self) -> CacheStats {
+        self.rule_cache.stats()
     }
 }

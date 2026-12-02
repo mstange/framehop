@@ -1,5 +1,5 @@
 use framehop::aarch64::*;
-use framehop::{ExplicitModuleSectionInfo, FrameAddress, Module, Unwinder};
+use framehop::{ExplicitModuleSectionInfo, FrameAddress, Module};
 use gimli::write::{
     Address, CallFrameInstruction, CommonInformationEntry, EhFrame, EndianVec,
     FrameDescriptionEntry, FrameTable,

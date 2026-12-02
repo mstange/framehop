@@ -10,7 +10,9 @@ use gimli::{
 
 pub(crate) use gimli::BaseAddresses;
 
-use crate::{arch::Arch, unwind_result::UnwindResult, unwind_rule::UnwindRule, ModuleSectionInfo};
+use crate::{
+    arch::ArchRules, unwind_result::UnwindResult, unwind_rule::UnwindRule, ModuleSectionInfo,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DwarfUnwinderError {
@@ -82,7 +84,7 @@ pub enum ConversionError {
     CfaExpressionOffsetDoesNotFit,
 }
 
-pub trait DwarfUnwinding: Arch {
+pub trait DwarfUnwinding: ArchRules {
     /// The vendor for gimli's CFI parsing. On aarch64, this makes gimli
     /// understand `DW_CFA_AARCH64_negate_ra_state`, which code compiled with
     /// return address signing (for example on Android) has in every FDE.
@@ -111,7 +113,7 @@ pub trait DwarfUnwinding: Arch {
 }
 
 /// The rule table of the arch's unwind rules.
-pub type RuleTable<A> = <<A as Arch>::UnwindRule as UnwindRule>::RuleTable;
+pub type RuleTable<A> = <<A as ArchRules>::UnwindRule as UnwindRule>::RuleTable;
 
 pub enum UnwindSectionType {
     EhFrame,

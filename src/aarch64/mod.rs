@@ -1,5 +1,4 @@
 mod arch;
-mod cache;
 mod dwarf;
 mod instruction_analysis;
 #[cfg(feature = "macho")]
@@ -8,11 +7,23 @@ mod macho;
 mod pe;
 mod rule_table;
 pub(crate) mod unwind_rule;
-mod unwinder;
 mod unwindregs;
 
 pub use arch::*;
-pub use cache::*;
-pub use rule_table::*;
-pub use unwinder::*;
 pub use unwindregs::*;
+
+use crate::{Cache, MayAllocateDuringUnwind, Unwinder};
+
+/// The unwinder for the Aarch64 CPU architecture.
+///
+/// Type arguments:
+///
+///  - `D`: The type for unwind section data in the modules. See [`Module`](crate::Module).
+pub type UnwinderAarch64<D> = Unwinder<ArchAarch64, D>;
+
+/// The unwinder cache for the Aarch64 CPU architecture.
+///
+/// Type arguments:
+///
+///  - `P`: The [`AllocationPolicy`](crate::AllocationPolicy).
+pub type CacheAarch64<P = MayAllocateDuringUnwind> = Cache<ArchAarch64, P>;

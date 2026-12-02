@@ -1,7 +1,8 @@
 use gimli::{LoongArch, Register};
 
-use crate::lr64::{CacheLr64, Lr64Arch, UnwindRegsLr64, UnwinderLr64};
-use crate::MayAllocateDuringUnwind;
+use crate::arch::Arch;
+use crate::lr64::{Lr64Arch, UnwindRegsLr64};
+use crate::{Cache, MayAllocateDuringUnwind, Unwinder};
 
 /// The loongarch64 CPU architecture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,18 +15,22 @@ impl Lr64Arch for ArchLoongArch64 {
     const UNWIND_REGS_NAME: &'static str = "UnwindRegsLoongArch64";
 }
 
+impl Arch for ArchLoongArch64 {}
+
 /// The registers used for unwinding on loongarch64: `ra` ($r1), `sp` ($r3) and `fp`
 /// ($r22).
 pub type UnwindRegsLoongArch64 = UnwindRegsLr64<ArchLoongArch64>;
 
-/// The unwinder cache type for [`UnwinderLoongArch64`].
-pub type CacheLoongArch64<P = MayAllocateDuringUnwind> = CacheLr64<ArchLoongArch64, P>;
-
-/// The unwinder for the loongarch64 CPU architecture. Use the
-/// [`Unwinder`](crate::Unwinder) trait for unwinding.
+/// The unwinder for the loongarch64 CPU architecture.
 ///
 /// Type arguments:
 ///
 ///  - `D`: The type for unwind section data in the modules. See [`Module`](crate::Module).
+pub type UnwinderLoongArch64<D> = Unwinder<ArchLoongArch64, D>;
+
+/// The unwinder cache for the loongarch64 CPU architecture.
+///
+/// Type arguments:
+///
 ///  - `P`: The [`AllocationPolicy`](crate::AllocationPolicy).
-pub type UnwinderLoongArch64<D, P = MayAllocateDuringUnwind> = UnwinderLr64<ArchLoongArch64, D, P>;
+pub type CacheLoongArch64<P = MayAllocateDuringUnwind> = Cache<ArchLoongArch64, P>;

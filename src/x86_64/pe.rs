@@ -3,7 +3,7 @@ use super::{
     unwind_rule::{OffsetOrPop, UnwindRuleX86_64},
     unwindregs::Reg,
 };
-use crate::arch::Arch;
+use crate::arch::ArchRules;
 use crate::pe::{PeSections, PeUnwinderError, PeUnwinding};
 use crate::unwind_result::UnwindResult;
 use arrayvec::ArrayVec;
@@ -15,7 +15,7 @@ use pe_unwind_info::x86_64::{
 };
 
 struct State<'a, F> {
-    regs: &'a mut <ArchX86_64 as Arch>::UnwindRegs,
+    regs: &'a mut <ArchX86_64 as ArchRules>::UnwindRegs,
     read_stack: &'a mut F,
 }
 
@@ -24,7 +24,7 @@ where
     F: FnMut(u64) -> Result<u64, ()>,
 {
     fn read_register(&mut self, register: Register) -> u64 {
-        self.regs.get(convert_pe_register(register))
+        self.regs.get_raw(convert_pe_register(register))
     }
 
     fn read_stack(&mut self, addr: u64) -> Option<u64> {
@@ -145,7 +145,7 @@ impl PeUnwinding for ArchX86_64 {
                 for instruction in epilog_instructions.iter() {
                     match instruction {
                         FunctionEpilogInstruction::AddSP(offset) => {
-                            let rsp = regs.get(Reg::RSP);
+                            let rsp = regs.sp();
                             regs.set(Reg::RSP, rsp + *offset as u64);
                         }
                         FunctionEpilogInstruction::AddSPFromFP(offset) => {
@@ -153,11 +153,11 @@ impl PeUnwinding for ArchX86_64 {
                                 .frame_register()
                                 .expect("invalid fp register offset");
                             let fp = convert_pe_register(fp);
-                            let fp = regs.get(fp);
+                            let fp = regs.get_raw(fp);
                             regs.set(Reg::RSP, fp + *offset as u64);
                         }
                         FunctionEpilogInstruction::Pop(reg) => {
-                            let rsp = regs.get(Reg::RSP);
+                            let rsp = regs.sp();
                             let val = read_stack_err(read_stack, rsp)?;
                             regs.set(convert_pe_register(*reg), val);
                             regs.set(Reg::RSP, rsp + 8);
@@ -165,7 +165,7 @@ impl PeUnwinding for ArchX86_64 {
                     }
                 }
 
-                let rsp = regs.get(Reg::RSP);
+                let rsp = regs.sp();
                 let ra = read_stack_err(read_stack, rsp)?;
                 regs.set(Reg::RSP, rsp + 8);
 
@@ -217,7 +217,7 @@ impl PeUnwinding for ArchX86_64 {
             }
         }
 
-        let rsp = regs.get(Reg::RSP);
+        let rsp = regs.sp();
         let ra = read_stack_err(read_stack, rsp)?;
         regs.set(Reg::RSP, rsp + 8);
 
@@ -387,8 +387,8 @@ mod tests {
         let (is_rule, ra, regs) = unwind(&sections, 0x20, &stack).unwrap();
         assert!(is_rule);
         assert_eq!(ra, 0xaa);
-        assert_eq!(regs.get(Reg::RBP), 0xb0);
-        assert_eq!(regs.get(Reg::RSP), SP + 32);
+        assert_eq!(regs.get(Reg::RBP), Some(0xb0));
+        assert_eq!(regs.sp(), SP + 32);
     }
 
     #[test]
@@ -399,17 +399,17 @@ mod tests {
         let (is_rule, ra, regs) = unwind(&sections, 0x20, &stack).unwrap();
         assert!(!is_rule);
         assert_eq!(ra, 0xaa);
-        assert_eq!(regs.get(Reg::RBP), 0xb0);
-        assert_eq!(regs.get(Reg::R12), 0xc0);
-        assert_eq!(regs.get(Reg::RSP), SP + 32);
+        assert_eq!(regs.get(Reg::RBP), Some(0xb0));
+        assert_eq!(regs.get(Reg::R12), Some(0xc0));
+        assert_eq!(regs.sp(), SP + 32);
 
         // Before the save has run, only the parent's operations apply.
         let (is_rule, ra, regs) = unwind(&sections, 0x3, &stack).unwrap();
         assert!(is_rule);
         assert_eq!(ra, 0xaa);
-        assert_eq!(regs.get(Reg::RBP), 0xb0);
-        assert_eq!(regs.get(Reg::R12), 0);
-        assert_eq!(regs.get(Reg::RSP), SP + 32);
+        assert_eq!(regs.get(Reg::RBP), Some(0xb0));
+        assert_eq!(regs.get(Reg::R12), None);
+        assert_eq!(regs.sp(), SP + 32);
     }
 
     #[test]

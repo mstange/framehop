@@ -13,7 +13,7 @@ Framehop can be used in the following scenarios:
 
  - Live unwinding of a remote process. This is how [`samply`](https://github.com/mstange/samply/) uses it.
  - Offline unwinding from saved registers and stack bytes, even on a different machine, a different OS, or a different CPU architecture.
- - Live unwinding inside the same process. Allocate the cache and update the list of modules outside of the code that samples. The actual unwinding does not require any heap allocation and works even inside a signal handler, as long as you use `MustNotAllocateDuringUnwind`. If other threads load and unload code while you unwind, you can keep the modules in your own data structure, for example one that you update without blocking the unwinding threads, and unwind each frame with [`Unwinder::unwind_frame_with_module`](https://docs.rs/framehop/latest/framehop/trait.Unwinder.html#tymethod.unwind_frame_with_module).
+ - Live unwinding inside the same process. Allocate the cache and update the list of modules outside of the code that samples. The actual unwinding does not require any heap allocation and works even inside a signal handler, as long as you use `MustNotAllocateDuringUnwind`. If other threads load and unload code while you unwind, you can keep the modules in your own data structure, for example one that you update without blocking the unwinding threads, and unwind each frame with [`Unwinder::unwind_frame_with_module`](https://docs.rs/framehop/latest/framehop/struct.Unwinder.html#method.unwind_frame_with_module).
 
 As a user of framehop, your responsibilities are the following:
 
@@ -54,13 +54,9 @@ Framehop achieves this speed in the following ways:
 
 Furthermore, adding a module is fast too because framehop only does minimal up-front parsing and processing - really, the only thing it does is to create the index of FDE offsets for `.eh_frame` / `.debug_frame`.
 
-## Current State and Roadmap
+## Current State
 
-Framehop is still a work in progress. Its API is subject to change. The API churn probably won't quieten down at least until we have one or two 32 bit architectures implemented.
-
-That said, framehop works remarkably well on the supported platforms, and is definitely worth a try if you can stomach the frequent API breakages. Please file issues if you run into any trouble or have suggestions.
-
-Eventually I'd like to use framehop as a replacement for Lul in the Gecko profiler (Firefox's built-in profiler). For that we'll also want to add x86 support (for 32 bit Windows and Linux) and EHABI / EXIDX support (for 32 bit ARM Android).
+Framehop works well on the supported platforms. Its API still changes between releases, and each release with breaking changes bumps the minor version. Please file issues if you run into any trouble or have suggestions.
 
 ## Example
 
@@ -68,7 +64,7 @@ Eventually I'd like to use framehop as a replacement for Lul in the Gecko profil
 use framehop::aarch64::{CacheAarch64, UnwindRegsAarch64, UnwinderAarch64};
 use framehop::{ExplicitModuleSectionInfo, FrameAddress, Module};
 
-let mut cache = CacheAarch64::<_>::new();
+let mut cache = CacheAarch64::new();
 let mut unwinder = UnwinderAarch64::new();
 
 let module = Module::new(
@@ -103,7 +99,6 @@ let stack = [
 ];
 let mut read_stack = |addr| stack.get((addr / 8) as usize).cloned().ok_or(());
 
-use framehop::Unwinder;
 let mut iter = unwinder.iter_frames(
     pc,
     UnwindRegsAarch64::new(lr, sp, fp),
@@ -146,8 +141,8 @@ I used these tools very frequently:
 
 Licensed under either of
 
-  * Apache License, Version 2.0 ([`LICENSE-APACHE`](./LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
-  * MIT license ([`LICENSE-MIT`](./LICENSE-MIT) or http://opensource.org/licenses/MIT)
+  * Apache License, Version 2.0 (`LICENSE-APACHE` or <http://www.apache.org/licenses/LICENSE-2.0>)
+  * MIT license (`LICENSE-MIT` or <http://opensource.org/licenses/MIT>)
 
 at your option.
 

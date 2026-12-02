@@ -3,14 +3,10 @@
 //! are in the modules of these architectures.
 
 mod arch;
-mod cache;
 mod dwarf;
 mod formats;
 mod unwind_rule;
-mod unwinder;
 mod unwindregs;
 
 pub use arch::Lr64Arch;
-pub use cache::CacheLr64;
-pub use unwinder::UnwinderLr64;
 pub use unwindregs::UnwindRegsLr64;

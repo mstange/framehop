@@ -1,10 +1,8 @@
 use std::path::Path;
 
-use fallible_iterator::FallibleIterator;
 use framehop::aarch64::*;
 use framehop::x86_64::*;
 use framehop::FrameAddress;
-use framehop::Unwinder;
 
 use super::common;
 
@@ -131,7 +129,6 @@ fn test_root_doc_comment() {
         0x0,
     ];
     let mut read_stack = |addr| stack.get((addr / 8) as usize).cloned().ok_or(());
-    use framehop::Unwinder;
     let mut iter = unwinder.iter_frames(
         pc,
         UnwindRegsAarch64::new(lr, sp, fp),
@@ -182,22 +179,24 @@ fn test_basic_iterator() {
         /* 0x78: */ 0x0, // sentinel lr
     ];
     let mut read_stack = |addr| stack.get((addr / 8) as usize).cloned().ok_or(());
-    let frames = unwinder
-        .iter_frames(
-            0x1003fc000 + 0x1292c0,
-            UnwindRegsAarch64::new(0x1003fc000 + 0xe4830, 0x10, 0x20),
-            &mut cache,
-            &mut read_stack,
-        )
-        .collect();
+    let mut iter = unwinder.iter_frames(
+        0x1003fc000 + 0x1292c0,
+        UnwindRegsAarch64::new(0x1003fc000 + 0xe4830, 0x10, 0x20),
+        &mut cache,
+        &mut read_stack,
+    );
+    let mut frames = Vec::new();
+    while let Some(frame) = iter.next().unwrap() {
+        frames.push(frame);
+    }
     assert_eq!(
         frames,
-        Ok(vec![
+        vec![
             FrameAddress::from_instruction_pointer(0x1003fc000 + 0x1292c0),
             FrameAddress::from_return_address(0x1003fc000 + 0xe4830).unwrap(),
             FrameAddress::from_return_address(0x1003fc000 + 0x100dc4).unwrap(),
             FrameAddress::from_return_address(0x1003fc000 + 0x12ca28).unwrap()
-        ])
+        ]
     );
 }
 

@@ -4,10 +4,7 @@ use object::{Object, ObjectSection, ObjectSegment};
 
 use framehop::*;
 
-pub fn add_object<U>(unwinder: &mut U, objpath: &Path, base_avma: u64)
-where
-    U: Unwinder<Module = Module<Vec<u8>>>,
-{
+pub fn add_object<A: Arch>(unwinder: &mut Unwinder<A, Vec<u8>>, objpath: &Path, base_avma: u64) {
     let mut buf = Vec::new();
     let mut file = std::fs::File::open(objpath).unwrap();
     file.read_to_end(&mut buf).unwrap();
@@ -144,18 +141,17 @@ pub fn stack_reader(stack: &[(u64, u64)]) -> impl FnMut(u64) -> Result<u64, ()> 
 }
 
 /// Unwind with a new cache and return the frames, and how the walk ended.
-pub fn collect_frames<U, F>(
-    unwinder: &U,
+pub fn collect_frames<A, F>(
+    unwinder: &Unwinder<A, Vec<u8>>,
     pc: u64,
-    regs: U::UnwindRegs,
+    regs: A::UnwindRegs,
     read_stack: &mut F,
 ) -> (Vec<FrameAddress>, Result<(), Error>)
 where
-    U: Unwinder,
-    U::Cache: Default,
+    A: Arch,
     F: FnMut(u64) -> Result<u64, ()>,
 {
-    let mut cache = U::Cache::default();
+    let mut cache = Cache::<A>::new();
     let mut iter = unwinder.iter_frames(pc, regs, &mut cache, read_stack);
     let mut frames = Vec::new();
     loop {
