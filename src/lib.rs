@@ -192,4 +192,4 @@ pub type CacheNative<P = MayAllocateDuringUnwind> = Cache<ArchNative, P>;
     target_arch = "riscv64",
     target_arch = "loongarch64"
 ))]
-pub type UnwinderNative<D, P = MayAllocateDuringUnwind> = Unwinder<ArchNative, D, P>;
+pub type UnwinderNative<D> = Unwinder<ArchNative, D>;

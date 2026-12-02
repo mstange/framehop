@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use gimli::{EndianSlice, LittleEndian};
 
 use crate::arch::{Arch, ArchRules};
-use crate::cache::{AllocationPolicy, Cache, MayAllocateDuringUnwind};
+use crate::cache::{AllocationPolicy, Cache};
 use crate::dwarf::{DwarfCfiIndex, DwarfUnwinder, DwarfUnwinding, UnwindSectionType};
 use crate::error::{Error, UnwinderError};
 use crate::instruction_analysis::InstructionAnalysis;
@@ -51,7 +51,7 @@ pub struct UnwindIterator<
     P: AllocationPolicy,
     F: FnMut(u64) -> Result<u64, ()>,
 > {
-    unwinder: &'u Unwinder<A, D, P>,
+    unwinder: &'u Unwinder<A, D>,
     state: UnwindIteratorState,
     regs: A::UnwindRegs,
     cache: &'c mut Cache<A, P>,
@@ -81,7 +81,7 @@ where
 {
     /// Create a new iterator. You'd usually use [`Unwinder::iter_frames`] instead.
     pub fn new(
-        unwinder: &'u Unwinder<A, D, P>,
+        unwinder: &'u Unwinder<A, D>,
         pc: u64,
         regs: A::UnwindRegs,
         cache: &'c mut Cache<A, P>,
@@ -272,8 +272,9 @@ cfg_if::cfg_if! {
 ///
 ///  - `A`: The CPU [`Arch`].
 ///  - `D`: The type for unwind section data in the modules. See [`Module`].
-///  - `P`: The [`AllocationPolicy`].
-pub struct Unwinder<A, D, P = MayAllocateDuringUnwind> {
+///
+/// The [`AllocationPolicy`] is a type argument of the [`Cache`] instead.
+pub struct Unwinder<A, D> {
     /// sorted by avma_range.start
     modules: Vec<Module<D>>,
     /// The avma_range.start of each module in `modules`. Finding a module searches this
@@ -281,39 +282,36 @@ pub struct Unwinder<A, D, P = MayAllocateDuringUnwind> {
     /// lines.
     module_starts: Vec<u64>,
     _arch: PhantomData<A>,
-    _allocation_policy: PhantomData<P>,
 }
 
-impl<A, D, P> Default for Unwinder<A, D, P> {
+impl<A, D> Default for Unwinder<A, D> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<A, D, P> Clone for Unwinder<A, D, P> {
+impl<A, D> Clone for Unwinder<A, D> {
     fn clone(&self) -> Self {
         Self {
             modules: self.modules.clone(),
             module_starts: self.module_starts.clone(),
             _arch: PhantomData,
-            _allocation_policy: PhantomData,
         }
     }
 }
 
-impl<A, D, P> Unwinder<A, D, P> {
+impl<A, D> Unwinder<A, D> {
     /// Create an unwinder for a process.
     pub fn new() -> Self {
         Self {
             modules: Vec::new(),
             module_starts: Vec::new(),
             _arch: PhantomData,
-            _allocation_policy: PhantomData,
         }
     }
 }
 
-impl<A: Arch, D: Deref<Target = [u8]>, P: AllocationPolicy> Unwinder<A, D, P> {
+impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
     /// Add a module that's loaded in the profiled process. This is how you provide unwind
     /// information and address ranges.
     ///
@@ -367,7 +365,7 @@ impl<A: Arch, D: Deref<Target = [u8]>, P: AllocationPolicy> Unwinder<A, D, P> {
     }
 
     /// Return an iterator that unwinds frame by frame until the end of the stack is found.
-    pub fn iter_frames<'u, 'c, 'r, F>(
+    pub fn iter_frames<'u, 'c, 'r, P: AllocationPolicy, F>(
         &'u self,
         pc: u64,
         regs: A::UnwindRegs,
@@ -407,7 +405,7 @@ impl<A: Arch, D: Deref<Target = [u8]>, P: AllocationPolicy> Unwinder<A, D, P> {
     ///
     /// Signal frames are recognized on x86-64, from DWARF CFI that marks them. If that CFI
     /// cannot be evaluated, the frame is unwound with the fallback rule, like any other.
-    pub fn unwind_frame<F>(
+    pub fn unwind_frame<P: AllocationPolicy, F>(
         &self,
         address: FrameAddress,
         regs: &mut A::UnwindRegs,
@@ -441,7 +439,7 @@ impl<A: Arch, D: Deref<Target = [u8]>, P: AllocationPolicy> Unwinder<A, D, P> {
     ///
     /// The returned address is as for [`unwind_frame`](Self::unwind_frame), including
     /// after signal frames.
-    pub fn unwind_frame_with_module<F>(
+    pub fn unwind_frame_with_module<P: AllocationPolicy, F>(
         module: Option<&Module<D>>,
         address: FrameAddress,
         regs: &mut A::UnwindRegs,
@@ -458,7 +456,7 @@ impl<A: Arch, D: Deref<Target = [u8]>, P: AllocationPolicy> Unwinder<A, D, P> {
 
     /// Unwinds with `module`, the module that contains `address` and the relative lookup
     /// address in it, or with the fallback rule if there is no such module.
-    fn unwind_frame_in_module<F>(
+    fn unwind_frame_in_module<P: AllocationPolicy, F>(
         module: Option<(&Module<D>, u32)>,
         address: FrameAddress,
         regs: &mut A::UnwindRegs,
@@ -525,7 +523,7 @@ impl<A: Arch, D: Deref<Target = [u8]>, P: AllocationPolicy> Unwinder<A, D, P> {
         to_return_address(return_address)
     }
 
-    fn unwind_frame_impl<F>(
+    fn unwind_frame_impl<P: AllocationPolicy, F>(
         module: &Module<D>,
         address: FrameAddress,
         rel_lookup_address: u32,
@@ -1209,6 +1207,19 @@ mod cache_key_tests {
     }
 
     #[test]
+    fn one_unwinder_works_with_both_allocation_policies() {
+        use crate::cache::MustNotAllocateDuringUnwind;
+        let a = unwinder(&[&module(0x1000)]);
+        let mut cache = CacheAarch64::<MustNotAllocateDuringUnwind>::default();
+        let mut read_stack = |_| Err(());
+        let mut regs = UnwindRegsAarch64::new(0x1234, 0x100, 0x200);
+        let address = FrameAddress::from_instruction_pointer(0x1100);
+        let _ = a.unwind_frame(address, &mut regs, &mut cache, &mut read_stack);
+        assert_eq!(cache.stats().total(), 1);
+        assert_eq!(unwind(&a, &mut CacheAarch64::new(), 0x1100), (0, 0));
+    }
+
+    #[test]
     fn addresses_outside_of_modules_do_not_use_the_cache() {
         let mut a = unwinder(&[&module(0x1000)]);
         let mut cache = CacheAarch64::new();
@@ -1368,10 +1379,9 @@ mod unwind_frame_with_module_tests {
 #[cfg(test)]
 mod module_lookup_tests {
     use super::*;
-    use crate::cache::MayAllocateDuringUnwind;
     use crate::x86_64::ArchX86_64;
 
-    type Unw = Unwinder<ArchX86_64, Vec<u8>, MayAllocateDuringUnwind>;
+    type Unw = Unwinder<ArchX86_64, Vec<u8>>;
 
     #[test]
     fn finds_the_module_that_contains_an_address() {

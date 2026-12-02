@@ -26,8 +26,11 @@ pub type UnwindRegsLoongArch64 = UnwindRegsLr64<ArchLoongArch64>;
 /// Type arguments:
 ///
 ///  - `D`: The type for unwind section data in the modules. See [`Module`](crate::Module).
-///  - `P`: The [`AllocationPolicy`](crate::AllocationPolicy).
-pub type UnwinderLoongArch64<D, P = MayAllocateDuringUnwind> = Unwinder<ArchLoongArch64, D, P>;
+pub type UnwinderLoongArch64<D> = Unwinder<ArchLoongArch64, D>;
 
 /// The unwinder cache for the loongarch64 CPU architecture.
+///
+/// Type arguments:
+///
+///  - `P`: The [`AllocationPolicy`](crate::AllocationPolicy).
 pub type CacheLoongArch64<P = MayAllocateDuringUnwind> = Cache<ArchLoongArch64, P>;

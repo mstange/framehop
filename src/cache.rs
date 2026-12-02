@@ -86,30 +86,26 @@ pub struct Cache<A: Arch, P: AllocationPolicy = MayAllocateDuringUnwind> {
 }
 
 impl<A: Arch> Cache<A, MayAllocateDuringUnwind> {
-    /// Create a new cache.
+    /// Create a new cache which may allocate during unwinding. For a cache with
+    /// another [`AllocationPolicy`], use [`Default::default`].
     pub fn new() -> Self {
-        Self::new_in()
+        Self::default()
     }
 }
 
-impl<A: Arch, P: AllocationPolicy> Cache<A, P> {
-    /// Create a new cache with the allocation policy `P`.
-    pub fn new_in() -> Self {
+impl<A: Arch, P: AllocationPolicy> Default for Cache<A, P> {
+    fn default() -> Self {
         Self {
             gimli_unwind_context: Box::new(gimli::UnwindContext::new_in()),
             rule_cache: RuleCache::new(),
             rule_table: Default::default(),
         }
     }
+}
 
+impl<A: Arch, P: AllocationPolicy> Cache<A, P> {
     /// Returns a snapshot of the cache usage statistics.
     pub fn stats(&self) -> CacheStats {
         self.rule_cache.stats()
-    }
-}
-
-impl<A: Arch, P: AllocationPolicy> Default for Cache<A, P> {
-    fn default() -> Self {
-        Self::new_in()
     }
 }

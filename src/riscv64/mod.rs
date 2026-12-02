@@ -25,8 +25,11 @@ pub type UnwindRegsRiscv64 = UnwindRegsLr64<ArchRiscv64>;
 /// Type arguments:
 ///
 ///  - `D`: The type for unwind section data in the modules. See [`Module`](crate::Module).
-///  - `P`: The [`AllocationPolicy`](crate::AllocationPolicy).
-pub type UnwinderRiscv64<D, P = MayAllocateDuringUnwind> = Unwinder<ArchRiscv64, D, P>;
+pub type UnwinderRiscv64<D> = Unwinder<ArchRiscv64, D>;
 
 /// The unwinder cache for the riscv64 CPU architecture.
+///
+/// Type arguments:
+///
+///  - `P`: The [`AllocationPolicy`](crate::AllocationPolicy).
 pub type CacheRiscv64<P = MayAllocateDuringUnwind> = Cache<ArchRiscv64, P>;

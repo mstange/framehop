@@ -20,10 +20,13 @@ use crate::{Cache, MayAllocateDuringUnwind, Unwinder};
 /// Type arguments:
 ///
 ///  - `D`: The type for unwind section data in the modules. See [`Module`](crate::Module).
-///  - `P`: The [`AllocationPolicy`](crate::AllocationPolicy).
-pub type UnwinderAarch64<D, P = MayAllocateDuringUnwind> = Unwinder<ArchAarch64, D, P>;
+pub type UnwinderAarch64<D> = Unwinder<ArchAarch64, D>;
 
 /// The unwinder cache for the Aarch64 CPU architecture.
+///
+/// Type arguments:
+///
+///  - `P`: The [`AllocationPolicy`](crate::AllocationPolicy).
 pub type CacheAarch64<P = MayAllocateDuringUnwind> = Cache<ArchAarch64, P>;
 
 impl<P: crate::AllocationPolicy> Cache<ArchAarch64, P> {
