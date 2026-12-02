@@ -219,7 +219,10 @@ impl UnwindRegsAarch64 {
     /// dex instruction in nterp, and of the method's first instruction in the switch
     /// interpreter.
     ///
-    /// This is reset at the start of every unwind step.
+    /// This is reset at the start of every unwind step, and it is empty for registers
+    /// which have not been stepped yet. With an [`UnwindIterator`](crate::UnwindIterator),
+    /// after `next()` has returned frame `n + 1`, `iter.regs().val_expression_values()`
+    /// returns the values of frame `n`.
     pub fn val_expression_values(&self) -> impl Iterator<Item = ValExpressionValue> + '_ {
         self.val_expressions.iter().flatten().copied()
     }

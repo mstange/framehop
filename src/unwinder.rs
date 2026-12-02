@@ -57,9 +57,6 @@ pub struct UnwindIterator<
     cache: &'c mut Cache<A, P>,
     read_stack: &'r mut F,
     interrupted_frames: usize,
-    /// Whether `next()` has stepped out of a frame. The state can't tell, because the
-    /// caller of a signal frame is an instruction pointer, like the first frame.
-    stepped: bool,
 }
 
 /// The most interrupted frames that an [`UnwindIterator`] yields. The stack pointer may move
@@ -94,7 +91,6 @@ where
             cache,
             read_stack,
             interrupted_frames: 0,
-            stepped: false,
         }
     }
 }
@@ -124,14 +120,8 @@ where
                 return Ok(Some(FrameAddress::InstructionPointer(pc)));
             }
             UnwindIteratorState::Unwinding(address) => {
-                let next = self.unwinder.unwind_frame(
-                    address,
-                    &mut self.regs,
-                    self.cache,
-                    self.read_stack,
-                )?;
-                self.stepped = true;
-                next
+                self.unwinder
+                    .unwind_frame(address, &mut self.regs, self.cache, self.read_stack)?
             }
             UnwindIteratorState::Done => return Ok(None),
         };
@@ -162,31 +152,6 @@ impl<A: Arch, D, P: AllocationPolicy, F: FnMut(u64) -> Result<u64, ()>>
     /// (recovered) register values of that frame.
     pub fn regs(&self) -> &A::UnwindRegs {
         &self.regs
-    }
-}
-
-impl<D, P, F> UnwindIterator<'_, '_, '_, crate::aarch64::ArchAarch64, D, P, F>
-where
-    P: AllocationPolicy,
-    F: FnMut(u64) -> Result<u64, ()>,
-{
-    /// The val_expression values of the frame that was stepped by the most recent call
-    /// to `next()`, for example the dex pc of an Android ART interpreter frame.
-    ///
-    /// When `next()` returns frame `n + 1` (a return address), the unwinder has just
-    /// stepped out of frame `n`, and this method returns the values of frame `n`.
-    /// It returns nothing after the first call to `next()` (which returns the
-    /// instruction pointer without stepping). If `next()` returned `Ok(None)`, these
-    /// are the values of the last frame, i.e. the one whose step ended the iteration.
-    ///
-    /// See [`UnwindRegsAarch64::val_expression_values`](crate::aarch64::UnwindRegsAarch64::val_expression_values).
-    pub fn last_val_expression_values(
-        &self,
-    ) -> impl Iterator<Item = crate::aarch64::ValExpressionValue> + '_ {
-        self.stepped
-            .then_some(&self.regs)
-            .into_iter()
-            .flat_map(|regs| regs.val_expression_values())
     }
 }
 

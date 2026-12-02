@@ -17,7 +17,8 @@ const DEX1: u32 = u32::from_le_bytes(*b"DEX1");
 macro_rules! last_dex_pc {
     ($iter:expr) => {
         $iter
-            .last_val_expression_values()
+            .regs()
+            .val_expression_values()
             .find(|v| v.tag == Some(DEX1))
             .map(|v| v.value)
     };
@@ -737,7 +738,7 @@ fn test_val_expression_values() {
             unwinder.iter_frames(MODULE_BASE + 0x4810, regs, &mut cache, &mut read_stack);
         iter.next().unwrap().unwrap();
         assert_eq!(iter.next(), Ok(None));
-        let values: Vec<_> = iter.last_val_expression_values().collect();
+        let values: Vec<_> = iter.regs().val_expression_values().collect();
         assert_eq!(
             values,
             [
