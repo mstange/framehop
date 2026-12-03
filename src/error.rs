@@ -81,6 +81,17 @@ pub enum UnwinderError {
     DwarfCfiIndexCouldNotFindAddress,
 }
 
+impl UnwinderError {
+    /// Whether the unwind information gave a stack pointer for the caller which is
+    /// not above the stack pointer of the frame as required.
+    pub(crate) fn is_stack_pointer_moved_backwards(&self) -> bool {
+        matches!(
+            self,
+            Self::Dwarf(DwarfUnwinderError::StackPointerMovedBackwards)
+        )
+    }
+}
+
 impl core::fmt::Display for UnwinderError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {

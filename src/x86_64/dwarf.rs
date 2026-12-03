@@ -85,40 +85,20 @@ impl DwarfUnwinding for ArchX86_64 {
             }
         }
 
-        let cfa = eval_cfa_rule::<R, F, _, ES>(section, cfa_rule, encoding, regs, read_stack)
-            .ok_or(DwarfUnwinderError::CouldNotRecoverCfa)?;
-
-        let ip = regs.ip();
-        let bp = regs.bp();
-        let sp = regs.sp();
-
-        let new_bp = eval_register_rule::<R, F, _, ES>(
-            section, bp_rule, cfa, encoding, bp, regs, read_stack,
-        )
-        .unwrap_or(bp);
-
-        let return_address = match eval_register_rule::<R, F, _, ES>(
-            section, ra_rule, cfa, encoding, ip, regs, read_stack,
-        ) {
-            Some(ra) => ra,
-            None => {
-                read_stack(cfa - 8).map_err(|_| DwarfUnwinderError::CouldNotRecoverReturnAddress)?
-            }
-        };
-
-        if cfa == sp && return_address == ip {
-            return Err(DwarfUnwinderError::DidNotAdvance);
-        }
-        if !is_first_frame && cfa < regs.sp() {
-            return Err(DwarfUnwinderError::StackPointerMovedBackwards);
-        }
-
-        regs.clear_unrestored_caller_registers();
-        regs.set_ip(return_address);
-        regs.set_bp(new_bp);
-        regs.set_sp(cfa);
-
-        Ok(UnwindResult::Uncacheable(return_address))
+        // All general purpose registers are tracked, so a failure to evaluate the row
+        // comes from the registers or the stack of this walk. It must not be cached
+        // for the address.
+        let result = unwind_frame_generic::<F, R, UCS, ES>(
+            section,
+            unwind_info,
+            encoding,
+            regs,
+            is_first_frame,
+            read_stack,
+        );
+        Ok(result.unwrap_or(UnwindResult::ExecRuleUncached(
+            UnwindRuleX86_64::fallback_rule(),
+        )))
     }
 
     fn rule_if_uncovered_by_fde() -> Self::UnwindRule {
@@ -143,6 +123,60 @@ const SIGNAL_FRAME_REGISTERS: [(Register, Reg); 14] = [
     (X86_64::R14, Reg::R14),
     (X86_64::R15, Reg::R15),
 ];
+
+/// Evaluate the row directly.
+fn unwind_frame_generic<F, R, UCS, ES>(
+    section: &impl UnwindSection<R>,
+    unwind_info: &UnwindTableRow<R::Offset, UCS>,
+    encoding: Encoding,
+    regs: &mut UnwindRegsX86_64,
+    is_first_frame: bool,
+    read_stack: &mut F,
+) -> Result<UnwindResult<UnwindRuleX86_64>, DwarfUnwinderError>
+where
+    F: FnMut(u64) -> Result<u64, ()>,
+    R: Reader,
+    UCS: UnwindContextStorage<R::Offset>,
+    ES: EvaluationStorage<R>,
+{
+    let cfa_rule = unwind_info.cfa();
+    let bp_rule = unwind_info.register(X86_64::RBP);
+    let ra_rule = unwind_info.register(X86_64::RA);
+
+    let cfa = eval_cfa_rule::<R, F, _, ES>(section, cfa_rule, encoding, regs, read_stack)
+        .ok_or(DwarfUnwinderError::CouldNotRecoverCfa)?;
+
+    let ip = regs.ip();
+    let bp = regs.bp();
+    let sp = regs.sp();
+
+    let new_bp =
+        eval_register_rule::<R, F, _, ES>(section, bp_rule, cfa, encoding, bp, regs, read_stack)
+            .unwrap_or(bp);
+
+    let return_address = match eval_register_rule::<R, F, _, ES>(
+        section, ra_rule, cfa, encoding, ip, regs, read_stack,
+    ) {
+        Some(ra) => ra,
+        None => {
+            read_stack(cfa - 8).map_err(|_| DwarfUnwinderError::CouldNotRecoverReturnAddress)?
+        }
+    };
+
+    if cfa == sp && return_address == ip {
+        return Err(DwarfUnwinderError::DidNotAdvance);
+    }
+    if !is_first_frame && cfa < regs.sp() {
+        return Err(DwarfUnwinderError::StackPointerMovedBackwards);
+    }
+
+    regs.clear_unrestored_caller_registers();
+    regs.set_ip(return_address);
+    regs.set_bp(new_bp);
+    regs.set_sp(cfa);
+
+    Ok(UnwindResult::Uncacheable(return_address))
+}
 
 /// Unwinds a signal frame, whose unwind info says where the registers of the interrupted
 /// code were saved. Every rule is evaluated with the registers of the signal frame.

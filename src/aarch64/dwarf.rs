@@ -107,8 +107,7 @@ impl DwarfUnwinding for ArchAarch64 {
             Err(DwarfUnwinderError::RegisterValueUnknown) => {
                 Ok(UnwindResult::UncacheableError(Error::RegisterValueUnknown))
             }
-            // The failure only depends on the unwind information. The caller caches
-            // the fallback rule for this address.
+            // The caller uses the fallback rule.
             Err(err) => Err(err),
         }
     }

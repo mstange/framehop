@@ -447,14 +447,17 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
             CacheResult::Miss(handle) => handle,
         };
 
-        let unwind_rule = match Self::unwind_frame_impl(
+        // Whether computing the rule failed to read the stack.
+        let mut stack_read_failed = false;
+        let result = Self::unwind_frame_impl(
             module,
             address,
             relative_lookup_address,
             regs,
             cache,
-            read_stack,
-        ) {
+            &mut |addr| read_stack(addr).map_err(|()| stack_read_failed = true),
+        );
+        let unwind_rule = match result {
             Ok(UnwindResult::ExecRule(rule)) => rule,
             Ok(UnwindResult::ExecRuleUncached(rule)) => {
                 let return_address =
@@ -467,6 +470,18 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
             Ok(UnwindResult::UncacheableError(err)) => return Err(err),
             Ok(UnwindResult::Interrupted(address)) => {
                 return Ok(Some(FrameAddress::InstructionPointer(address)))
+            }
+            Err(err) if stack_read_failed || err.is_stack_pointer_moved_backwards() => {
+                // The failure comes from the stack or the registers of this walk, and
+                // another walk may succeed at this address, so the fallback rule is
+                // not cached for it.
+                let return_address = A::UnwindRule::fallback_rule().exec(
+                    &cache.rule_table,
+                    is_first_frame,
+                    regs,
+                    read_stack,
+                )?;
+                return to_return_address(return_address);
             }
             Err(_err) => {
                 // eprintln!("Unwinder error: {}", err);
