@@ -4,4 +4,5 @@ mod common;
 mod linux;
 mod loongarch64;
 mod macos;
+mod mips64;
 mod riscv64;

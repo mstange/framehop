@@ -11,6 +11,10 @@ use crate::unwind_rule::UnwindRule;
 /// In the native ABI of riscv64 and loongarch64, a function with a frame pointer
 /// sets fp to the CFA, which is the value of sp before the call. It saves the
 /// caller's fp at fp - 16 and the return address at fp - 8.
+///
+/// On mips64, a function with a frame pointer sets fp to sp after it allocates its
+/// frame. Where it saves fp and ra depends on the frame size, so only CFI can
+/// describe them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameRuleLr64 {
     /// (sp, fp, ra) = (sp, fp, ra)
@@ -230,7 +234,11 @@ impl<A: Lr64Arch> UnwindRule for UnwindRuleLr64<A> {
         FrameRuleLr64::NoOp.into()
     }
     fn fallback_rule() -> Self {
-        FrameRuleLr64::ChaseFramePointer.into()
+        if A::FRAME_POINTER_AT_CFA {
+            FrameRuleLr64::ChaseFramePointer.into()
+        } else {
+            FrameRuleLr64::NoOp.into()
+        }
     }
 
     #[inline]

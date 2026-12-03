@@ -13,6 +13,7 @@ impl Lr64Arch for ArchLoongArch64 {
     const SP: Register = LoongArch::SP;
     const FP: Register = LoongArch::FP;
     const UNWIND_REGS_NAME: &'static str = "UnwindRegsLoongArch64";
+    const FRAME_POINTER_AT_CFA: bool = true;
 }
 
 impl Arch for ArchLoongArch64 {}

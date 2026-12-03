@@ -13,6 +13,7 @@ impl Lr64Arch for ArchRiscv64 {
     const SP: Register = RiscV::SP;
     const FP: Register = RiscV::S0;
     const UNWIND_REGS_NAME: &'static str = "UnwindRegsRiscv64";
+    const FRAME_POINTER_AT_CFA: bool = true;
 }
 
 impl Arch for ArchRiscv64 {}
