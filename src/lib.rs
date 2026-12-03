@@ -26,6 +26,8 @@ mod unwinder;
 pub mod aarch64;
 /// Types for unwinding on the loongarch64 CPU architecture.
 pub mod loongarch64;
+/// Types for unwinding on the little-endian mips64 CPU architecture.
+pub mod mips64;
 /// Types for unwinding on the riscv64 CPU architecture.
 pub mod riscv64;
 /// Types for unwinding on the x86_64 CPU architecture.
@@ -68,12 +70,20 @@ pub type ArchNative = loongarch64::ArchLoongArch64;
 #[cfg(target_arch = "loongarch64")]
 pub type UnwindRegsNative = loongarch64::UnwindRegsLoongArch64;
 
+/// The native CPU architecture.
+#[cfg(all(target_arch = "mips64", target_endian = "little"))]
+pub type ArchNative = mips64::ArchMips64;
+/// The unwind registers type for the native CPU architecture.
+#[cfg(all(target_arch = "mips64", target_endian = "little"))]
+pub type UnwindRegsNative = mips64::UnwindRegsMips64;
+
 /// The unwinder cache for the native CPU architecture.
 #[cfg(any(
     target_arch = "aarch64",
     target_arch = "x86_64",
     target_arch = "riscv64",
-    target_arch = "loongarch64"
+    target_arch = "loongarch64",
+    all(target_arch = "mips64", target_endian = "little")
 ))]
 pub type CacheNative<P = MayAllocateDuringUnwind> = Cache<ArchNative, P>;
 /// The unwinder type for the native CPU architecture.
@@ -81,6 +91,7 @@ pub type CacheNative<P = MayAllocateDuringUnwind> = Cache<ArchNative, P>;
     target_arch = "aarch64",
     target_arch = "x86_64",
     target_arch = "riscv64",
-    target_arch = "loongarch64"
+    target_arch = "loongarch64",
+    all(target_arch = "mips64", target_endian = "little")
 ))]
 pub type UnwinderNative<D> = Unwinder<ArchNative, D>;

@@ -88,7 +88,11 @@ impl<A: Lr64Arch> DwarfUnwinding for A {
     }
 
     fn rule_if_uncovered_by_fde() -> UnwindRuleLr64<A> {
-        FrameRuleLr64::NoOpIfFirstFrameOtherwiseChaseFramePointer.into()
+        if A::FRAME_POINTER_AT_CFA {
+            FrameRuleLr64::NoOpIfFirstFrameOtherwiseChaseFramePointer.into()
+        } else {
+            FrameRuleLr64::NoOp.into()
+        }
     }
 }
 

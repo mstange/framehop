@@ -12,8 +12,9 @@ pub trait ArchRules {
 ///
 /// The implementations are [`ArchAarch64`](crate::aarch64::ArchAarch64),
 /// [`ArchX86_64`](crate::x86_64::ArchX86_64),
-/// [`ArchRiscv64`](crate::riscv64::ArchRiscv64) and
-/// [`ArchLoongArch64`](crate::loongarch64::ArchLoongArch64). `A::UnwindRegs` is the type of the
+/// [`ArchRiscv64`](crate::riscv64::ArchRiscv64),
+/// [`ArchLoongArch64`](crate::loongarch64::ArchLoongArch64) and
+/// [`ArchMips64`](crate::mips64::ArchMips64). `A::UnwindRegs` is the type of the
 /// architecture's register values, for example
 /// [`UnwindRegsAarch64`](crate::aarch64::UnwindRegsAarch64).
 ///
