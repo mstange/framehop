@@ -809,3 +809,135 @@ fn test_root_func_aarch64_old_glibc() {
     );
     assert_eq!(res, Ok(None));
 }
+
+/// The stack of a frame with fp 0x1000 in a `module_with_cfa_on_stack`. Its unwind
+/// information gives the return address 0xaaaa, its frame record gives 0xbbbb.
+const CFA_ON_STACK: [(u64, u64); 5] = [
+    (0xff0, 0x2000),  // the CFA
+    (0x1000, 0x1800), // frame record
+    (0x1008, 0xbbbb),
+    (0x1ff0, 0x3000), // the caller's fp
+    (0x1ff8, 0xaaaa), // return address
+];
+
+#[test]
+fn test_failed_stack_read_is_not_cached_x86_64() {
+    let mut unwinder = UnwinderX86_64::new();
+    unwinder.add_module(common::module_with_cfa_on_stack(
+        0x10000..0x11000,
+        gimli::X86_64::RBP,
+        gimli::X86_64::RA,
+    ));
+    let mut cache = CacheX86_64::new();
+    let address = FrameAddress::from_return_address(0x10100).unwrap();
+
+    // The CFA can't be read, so the frame is unwound with its frame record.
+    let mut regs = UnwindRegsX86_64::new(0x10100, 0x800, 0x1000);
+    let mut read_stack = common::stack_reader(&CFA_ON_STACK[1..]);
+    let res = unwinder.unwind_frame(address, &mut regs, &mut cache, &mut read_stack);
+    assert_eq!(res, Ok(FrameAddress::from_return_address(0xbbbb)));
+
+    let mut regs = UnwindRegsX86_64::new(0x10100, 0x800, 0x1000);
+    let mut read_stack = common::stack_reader(&CFA_ON_STACK);
+    let res = unwinder.unwind_frame(address, &mut regs, &mut cache, &mut read_stack);
+    assert_eq!(res, Ok(FrameAddress::from_return_address(0xaaaa)));
+    assert_eq!(regs.sp(), 0x2000);
+    assert_eq!(regs.bp(), 0x3000);
+}
+
+#[test]
+fn test_failed_stack_read_is_not_cached_aarch64() {
+    let mut unwinder = UnwinderAarch64::new();
+    unwinder.add_module(common::module_with_cfa_on_stack(
+        0x10000..0x11000,
+        gimli::AArch64::X29,
+        gimli::AArch64::X30,
+    ));
+    let mut cache = CacheAarch64::new();
+    let address = FrameAddress::from_return_address(0x10100).unwrap();
+
+    // The CFA can't be read, so the frame is unwound with its frame record.
+    let mut regs = UnwindRegsAarch64::new(0x10100, 0x800, 0x1000);
+    let mut read_stack = common::stack_reader(&CFA_ON_STACK[1..]);
+    let res = unwinder.unwind_frame(address, &mut regs, &mut cache, &mut read_stack);
+    assert_eq!(res, Ok(FrameAddress::from_return_address(0xbbbb)));
+
+    let mut regs = UnwindRegsAarch64::new(0x10100, 0x800, 0x1000);
+    let mut read_stack = common::stack_reader(&CFA_ON_STACK);
+    let res = unwinder.unwind_frame(address, &mut regs, &mut cache, &mut read_stack);
+    assert_eq!(res, Ok(FrameAddress::from_return_address(0xaaaa)));
+    assert_eq!(regs.sp(), 0x2000);
+    assert_eq!(regs.fp(), 0x3000);
+}
+
+#[test]
+fn test_backwards_stack_pointer_is_not_cached() {
+    let mut unwinder = UnwinderAarch64::new();
+    unwinder.add_module(common::module_with_cfa_on_stack(
+        0x10000..0x11000,
+        gimli::AArch64::X29,
+        gimli::AArch64::X30,
+    ));
+    let mut cache = CacheAarch64::new();
+    let address = FrameAddress::from_return_address(0x10100).unwrap();
+
+    // The CFA on the stack is below sp, so the frame is unwound with its frame record.
+    let mut stack = CFA_ON_STACK;
+    stack[0].1 = 0x700;
+    let mut regs = UnwindRegsAarch64::new(0x10100, 0x800, 0x1000);
+    let mut read_stack = common::stack_reader(&stack);
+    let res = unwinder.unwind_frame(address, &mut regs, &mut cache, &mut read_stack);
+    assert_eq!(res, Ok(FrameAddress::from_return_address(0xbbbb)));
+
+    let mut regs = UnwindRegsAarch64::new(0x10100, 0x800, 0x1000);
+    let mut read_stack = common::stack_reader(&CFA_ON_STACK);
+    let res = unwinder.unwind_frame(address, &mut regs, &mut cache, &mut read_stack);
+    assert_eq!(res, Ok(FrameAddress::from_return_address(0xaaaa)));
+}
+
+#[test]
+fn test_unknown_register_is_not_cached_x86_64() {
+    // The CFA is found through r12 instead of the frame pointer.
+    let mut unwinder = UnwinderX86_64::new();
+    unwinder.add_module(common::module_with_cfa_on_stack(
+        0x10000..0x11000,
+        gimli::X86_64::R12,
+        gimli::X86_64::RA,
+    ));
+    let mut cache = CacheX86_64::new();
+    let address = FrameAddress::from_return_address(0x10100).unwrap();
+
+    // r12 is unknown, so the frame is unwound with its frame record.
+    let mut regs = UnwindRegsX86_64::new(0x10100, 0x800, 0x1000);
+    let mut read_stack = common::stack_reader(&CFA_ON_STACK);
+    let res = unwinder.unwind_frame(address, &mut regs, &mut cache, &mut read_stack);
+    assert_eq!(res, Ok(FrameAddress::from_return_address(0xbbbb)));
+
+    let mut regs = UnwindRegsX86_64::new(0x10100, 0x800, 0x1000);
+    regs.set(Reg::R12, 0x1000);
+    let mut read_stack = common::stack_reader(&CFA_ON_STACK);
+    let res = unwinder.unwind_frame(address, &mut regs, &mut cache, &mut read_stack);
+    assert_eq!(res, Ok(FrameAddress::from_return_address(0xaaaa)));
+    assert_eq!(regs.sp(), 0x2000);
+}
+
+#[test]
+fn test_unsupported_register_is_cached_x86_64() {
+    // The CFA is found through xmm0, which framehop doesn't track. This doesn't depend on
+    // the walk, so the fallback rule is cached.
+    let mut unwinder = UnwinderX86_64::new();
+    unwinder.add_module(common::module_with_cfa_on_stack(
+        0x10000..0x11000,
+        gimli::X86_64::XMM0,
+        gimli::X86_64::RA,
+    ));
+    let mut cache = CacheX86_64::new();
+    let address = FrameAddress::from_return_address(0x10100).unwrap();
+    for _ in 0..2 {
+        let mut regs = UnwindRegsX86_64::new(0x10100, 0x800, 0x1000);
+        let mut read_stack = common::stack_reader(&CFA_ON_STACK);
+        let res = unwinder.unwind_frame(address, &mut regs, &mut cache, &mut read_stack);
+        assert_eq!(res, Ok(FrameAddress::from_return_address(0xbbbb)));
+    }
+    assert_eq!((cache.stats().hits(), cache.stats().misses()), (1, 1));
+}

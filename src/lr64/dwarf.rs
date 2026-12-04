@@ -9,13 +9,14 @@ use super::unwindregs::UnwindRegsLr64;
 
 use crate::dwarf::{
     eval_cfa_rule, eval_register_rule, ConversionError, DwarfUnwindRegs, DwarfUnwinderError,
-    DwarfUnwinding,
+    DwarfUnwinding, EvalError,
 };
 use crate::unwind_result::UnwindResult;
 
 impl<A: Lr64Arch> DwarfUnwindRegs for UnwindRegsLr64<A> {
-    fn get(&self, register: Register) -> Option<u64> {
-        self.get_reg(register)
+    fn get(&self, register: Register) -> Result<u64, EvalError> {
+        // Only ra, sp and fp are tracked, and their values are always known.
+        self.get_reg(register).ok_or(EvalError::Unsupported)
     }
 }
 
@@ -47,8 +48,9 @@ impl<A: Lr64Arch> DwarfUnwinding for A {
         // The row can't be expressed as a cacheable rule. Evaluate it directly. Only
         // ra, sp and fp are known, so a rule which needs any other register fails
         // for every walk, and the caller caches the fallback rule for this address.
+        // It doesn't cache it for failures which depend on the walk.
         let cfa = eval_cfa_rule::<R, F, _, ES>(section, cfa_rule, encoding, regs, read_stack)
-            .ok_or(DwarfUnwinderError::CouldNotRecoverCfa)?;
+            .map_err(DwarfUnwinderError::CouldNotRecoverCfa)?;
 
         let ra = regs.ra();
         let fp = regs.fp();
@@ -61,11 +63,11 @@ impl<A: Lr64Arch> DwarfUnwinding for A {
             let fp = eval_register_rule::<R, F, _, ES>(
                 section, fp_rule, cfa, encoding, fp, regs, read_stack,
             )
-            .ok_or(DwarfUnwinderError::CouldNotRecoverFramePointer)?;
+            .map_err(DwarfUnwinderError::CouldNotRecoverFramePointer)?;
             let ra = eval_register_rule::<R, F, _, ES>(
                 section, ra_rule, cfa, encoding, ra, regs, read_stack,
             )
-            .ok_or(DwarfUnwinderError::CouldNotRecoverReturnAddress)?;
+            .map_err(DwarfUnwinderError::CouldNotRecoverReturnAddress)?;
             (fp, ra)
         } else {
             // For the first frame, be lenient, as on aarch64.
