@@ -468,6 +468,17 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
             Ok(UnwindResult::Interrupted(address)) => {
                 return Ok(Some(FrameAddress::InstructionPointer(address)))
             }
+            // Another walk may succeed at this address, so the fallback rule is not
+            // cached for it.
+            Err(err) if err.depends_on_walk() => {
+                let return_address = A::UnwindRule::fallback_rule().exec(
+                    &cache.rule_table,
+                    is_first_frame,
+                    regs,
+                    read_stack,
+                )?;
+                return to_return_address(return_address);
+            }
             Err(_err) => {
                 // eprintln!("Unwinder error: {}", err);
                 A::UnwindRule::fallback_rule()

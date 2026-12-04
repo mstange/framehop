@@ -10,14 +10,14 @@ use super::{
 };
 use crate::dwarf::{
     eval_cfa_rule, eval_register_rule, ConversionError, DwarfUnwindRegs, DwarfUnwinderError,
-    DwarfUnwinding,
+    DwarfUnwinding, EvalError,
 };
 use crate::unwind_result::UnwindResult;
 use crate::unwind_rule::UnwindRule;
 
 impl DwarfUnwindRegs for UnwindRegsX86_64 {
-    fn get(&self, register: Register) -> Option<u64> {
-        match register {
+    fn get(&self, register: Register) -> Result<u64, EvalError> {
+        let value = match register {
             X86_64::RA => Some(self.ip()),
             X86_64::RAX => self.get(Reg::RAX),
             X86_64::RDX => self.get(Reg::RDX),
@@ -36,8 +36,9 @@ impl DwarfUnwindRegs for UnwindRegsX86_64 {
             X86_64::R13 => self.get(Reg::R13),
             X86_64::R14 => self.get(Reg::R14),
             X86_64::R15 => self.get(Reg::R15),
-            _ => None,
-        }
+            _ => return Err(EvalError::Unsupported),
+        };
+        value.ok_or(EvalError::RegisterValueUnknown)
     }
 }
 
@@ -86,7 +87,7 @@ impl DwarfUnwinding for ArchX86_64 {
         }
 
         let cfa = eval_cfa_rule::<R, F, _, ES>(section, cfa_rule, encoding, regs, read_stack)
-            .ok_or(DwarfUnwinderError::CouldNotRecoverCfa)?;
+            .map_err(DwarfUnwinderError::CouldNotRecoverCfa)?;
 
         let ip = regs.ip();
         let bp = regs.bp();
@@ -100,9 +101,11 @@ impl DwarfUnwinding for ArchX86_64 {
         let return_address = match eval_register_rule::<R, F, _, ES>(
             section, ra_rule, cfa, encoding, ip, regs, read_stack,
         ) {
-            Some(ra) => ra,
-            None => {
-                read_stack(cfa - 8).map_err(|_| DwarfUnwinderError::CouldNotRecoverReturnAddress)?
+            Ok(ra) => ra,
+            Err(_) => {
+                let err = DwarfUnwinderError::CouldNotRecoverReturnAddress;
+                let ra_address = cfa.checked_sub(8).ok_or(err(EvalError::IntegerOverflow))?;
+                read_stack(ra_address).map_err(|()| err(EvalError::CouldNotReadStack))?
             }
         };
 
@@ -169,21 +172,21 @@ where
 
     let old = *regs;
     let cfa = eval_cfa_rule::<R, F, _, ES>(section, unwind_info.cfa(), encoding, &old, read_stack)
-        .ok_or(DwarfUnwinderError::CouldNotRecoverCfa)?;
+        .map_err(DwarfUnwinderError::CouldNotRecoverCfa)?;
     let mut eval = |rule, same_value: Option<u64>| match rule {
-        None => None,
-        Some(RegisterRule::SameValue) => same_value,
+        None => Err(EvalError::Unsupported),
+        Some(RegisterRule::SameValue) => same_value.ok_or(EvalError::RegisterValueUnknown),
         rule => {
             eval_register_rule::<R, F, _, ES>(section, rule, cfa, encoding, 0, &old, read_stack)
         }
     };
 
     let ip =
-        eval(ra_rule, Some(old.ip())).ok_or(DwarfUnwinderError::CouldNotRecoverReturnAddress)?;
+        eval(ra_rule, Some(old.ip())).map_err(DwarfUnwinderError::CouldNotRecoverReturnAddress)?;
     // Without a rule, the stack pointer is the CFA.
     let sp = match unwind_info.register(X86_64::RSP) {
         None => cfa,
-        rule => eval(rule, Some(old.sp())).ok_or(DwarfUnwinderError::CouldNotRecoverCfa)?,
+        rule => eval(rule, Some(old.sp())).map_err(DwarfUnwinderError::CouldNotRecoverCfa)?,
     };
     // As in an ordinary frame, the frame pointer is kept if it cannot be recovered.
     let bp = eval(unwind_info.register(X86_64::RBP), Some(old.bp())).unwrap_or(old.bp());
@@ -193,7 +196,7 @@ where
 
     let mut new = UnwindRegsX86_64::new(ip, sp, bp);
     for (register, reg) in SIGNAL_FRAME_REGISTERS {
-        if let Some(value) = eval(unwind_info.register(register), old.get(reg)) {
+        if let Ok(value) = eval(unwind_info.register(register), old.get(reg)) {
             new.set(reg, value);
         }
     }
@@ -408,14 +411,17 @@ mod test {
         // The stack ends before the slot of RSP.
         let mut unwound = regs;
         let res = unwind(0x1000, &mut unwound, &[1; 7]);
-        assert_eq!(res.unwrap_err(), DwarfUnwinderError::CouldNotRecoverCfa);
+        assert_eq!(
+            res.unwrap_err(),
+            DwarfUnwinderError::CouldNotRecoverCfa(EvalError::CouldNotReadStack)
+        );
         assert_eq!(unwound, regs);
 
         // The stack ends before the slot of RIP.
         let res = unwind(0x1000, &mut unwound, &[1; 6]);
         assert_eq!(
             res.unwrap_err(),
-            DwarfUnwinderError::CouldNotRecoverReturnAddress
+            DwarfUnwinderError::CouldNotRecoverReturnAddress(EvalError::CouldNotReadStack)
         );
         assert_eq!(unwound, regs);
     }

@@ -81,6 +81,19 @@ pub enum UnwinderError {
     DwarfCfiIndexCouldNotFindAddress,
 }
 
+impl UnwinderError {
+    /// Whether the failure can depend on the registers or the stack of this walk, so that
+    /// another walk at the same address may succeed.
+    pub(crate) fn depends_on_walk(&self) -> bool {
+        match self {
+            Self::Dwarf(err) => err.depends_on_walk(),
+            #[cfg(feature = "pe")]
+            Self::Pe(PeUnwinderError::MissingStackData(_)) => true,
+            _ => false,
+        }
+    }
+}
+
 impl core::fmt::Display for UnwinderError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {

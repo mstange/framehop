@@ -501,6 +501,38 @@ fn test_generic_path_failure_is_cached() {
     assert_eq!((cache.stats().hits(), cache.stats().misses()), (1, 1));
 }
 
+#[test]
+fn test_generic_path_overflow_is_not_cached() {
+    // "generic" has CFA = x23 + 0x20. With a garbage x23, the CFA overflows and the
+    // frame is unwound with the fallback rule, which is not cached, so a later walk
+    // with a good x23 still unwinds the frame with its CFI.
+    let mut unwinder = UnwinderAarch64::new();
+    add_module(&mut unwinder, None, Some(debug_frame_bytes(all_funcs())));
+    let mut cache = CacheAarch64::new();
+    let stack = [(0x210, 0x7777), (0x218, MODULE_BASE + 0x3010)];
+    let address = FrameAddress::from_return_address(MODULE_BASE + 0x4011).unwrap();
+
+    let mut regs = UnwindRegsAarch64::new(0xffff, 0x200, 0x4444);
+    regs.set_callee_saved(23, Some(0xffff_ffff_ffff_fff0));
+    let mut read_stack = stack_reader(&stack);
+    let res = unwinder.unwind_frame(address, &mut regs, &mut cache, &mut read_stack);
+    assert_ne!(
+        res,
+        Ok(FrameAddress::from_return_address(MODULE_BASE + 0x3010))
+    );
+
+    let mut regs = UnwindRegsAarch64::new(0xffff, 0x200, 0x4444);
+    regs.set_callee_saved(23, Some(0x200));
+    let mut read_stack = stack_reader(&stack);
+    let res = unwinder.unwind_frame(address, &mut regs, &mut cache, &mut read_stack);
+    assert_eq!(
+        res,
+        Ok(FrameAddress::from_return_address(MODULE_BASE + 0x3010))
+    );
+    assert_eq!(regs.sp(), 0x220);
+    assert_eq!(regs.fp(), 0x7777);
+}
+
 /// Returns an unwinder with an excerpt of the unwind information of libart.so from
 /// a Pixel 6 (ART mainline module), loaded at `base`. The excerpt has the CIE and
 /// four FDEs of the original `.eh_frame` section, placed at its original address

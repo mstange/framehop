@@ -1,5 +1,3 @@
-use core::cell::Cell;
-
 use gimli::{
     AArch64, CfaRule, Encoding, EvaluationStorage, Reader, ReaderOffset, Register, RegisterRule,
     UnwindContextStorage, UnwindExpression, UnwindSection, UnwindTableRow,
@@ -19,50 +17,18 @@ use crate::unwind_result::UnwindResult;
 
 use crate::dwarf::{
     eval_cfa_rule, eval_register_rule, ConversionError, DwarfUnwindRegs, DwarfUnwinderError,
-    DwarfUnwinding,
+    DwarfUnwinding, EvalError,
 };
 
 impl DwarfUnwindRegs for UnwindRegsAarch64 {
-    fn get(&self, register: Register) -> Option<u64> {
-        self.get_reg(register.0)
-    }
-}
-
-/// Wraps the registers for DWARF evaluation and records whether a rule asked for a
-/// callee-saved register whose value is unknown. Such a failure depends on the walk,
-/// not only on the unwind information.
-struct RecordUnknownReads<'a> {
-    regs: &'a UnwindRegsAarch64,
-    read_unknown: Cell<bool>,
-}
-
-impl<'a> RecordUnknownReads<'a> {
-    fn new(regs: &'a UnwindRegsAarch64) -> Self {
-        Self {
-            regs,
-            read_unknown: Cell::new(false),
-        }
-    }
-
-    /// `err`, or `RegisterValueUnknown` if an unknown register was read.
-    fn error(&self, err: DwarfUnwinderError) -> DwarfUnwinderError {
-        if self.read_unknown.get() {
-            DwarfUnwinderError::RegisterValueUnknown
-        } else {
-            err
-        }
-    }
-}
-
-impl DwarfUnwindRegs for RecordUnknownReads<'_> {
-    fn get(&self, register: Register) -> Option<u64> {
-        let value = self.regs.get_reg(register.0);
+    fn get(&self, register: Register) -> Result<u64, EvalError> {
         let is_callee_saved = (FIRST_CALLEE_SAVED..FIRST_CALLEE_SAVED + CALLEE_SAVED_COUNT as u16)
             .contains(&register.0);
-        if value.is_none() && is_callee_saved {
-            self.read_unknown.set(true);
+        match self.get_reg(register.0) {
+            Some(value) => Ok(value),
+            None if is_callee_saved => Err(EvalError::RegisterValueUnknown),
+            None => Err(EvalError::Unsupported),
         }
-        value
     }
 }
 
@@ -103,12 +69,14 @@ impl DwarfUnwinding for ArchAarch64 {
         ) {
             Ok(return_address) => Ok(UnwindResult::Uncacheable(return_address)),
             // Another walk may know the register, so cache nothing. End this walk, as
-            // UseDerefedRegister does when its register is unknown.
-            Err(DwarfUnwinderError::RegisterValueUnknown) => {
+            // UseDerefedRegister does when its register is unknown: such rules are
+            // mostly in ART code, which doesn't keep a frame pointer chain, so the
+            // fallback rule would mostly produce bogus frames.
+            Err(err) if err.eval_error() == Some(EvalError::RegisterValueUnknown) => {
                 Ok(UnwindResult::UncacheableError(Error::RegisterValueUnknown))
             }
-            // The failure only depends on the unwind information. The caller caches
-            // the fallback rule for this address.
+            // The caller uses the fallback rule, and caches it unless the failure
+            // depends on the walk.
             Err(err) => Err(err),
         }
     }
@@ -159,9 +127,8 @@ where
     }
     let new_sp_is_estimate = cfa_is_sp_relative && regs.sp_is_estimate();
 
-    let reads = RecordUnknownReads::new(regs);
-    let cfa = eval_cfa_rule::<R, F, _, ES>(section, cfa_rule, encoding, &reads, read_stack)
-        .ok_or_else(|| reads.error(DwarfUnwinderError::CouldNotRecoverCfa))?;
+    let cfa = eval_cfa_rule::<R, F, _, ES>(section, cfa_rule, encoding, regs, read_stack)
+        .map_err(DwarfUnwinderError::CouldNotRecoverCfa)?;
 
     let lr = regs.lr();
     let fp = regs.fp();
@@ -172,13 +139,13 @@ where
             return Err(DwarfUnwinderError::StackPointerMovedBackwards);
         }
         let fp = eval_register_rule::<R, F, _, ES>(
-            section, fp_rule, cfa, encoding, fp, &reads, read_stack,
+            section, fp_rule, cfa, encoding, fp, regs, read_stack,
         )
-        .ok_or_else(|| reads.error(DwarfUnwinderError::CouldNotRecoverFramePointer))?;
+        .map_err(DwarfUnwinderError::CouldNotRecoverFramePointer)?;
         let lr = eval_register_rule::<R, F, _, ES>(
-            section, lr_rule, cfa, encoding, lr, &reads, read_stack,
+            section, lr_rule, cfa, encoding, lr, regs, read_stack,
         )
-        .ok_or_else(|| reads.error(DwarfUnwinderError::CouldNotRecoverReturnAddress))?;
+        .map_err(DwarfUnwinderError::CouldNotRecoverReturnAddress)?;
         (fp, lr)
     } else {
         // For the first frame, be more lenient when encountering errors.
@@ -209,7 +176,8 @@ where
                 old_value.unwrap_or_default(),
                 regs,
                 read_stack,
-            ),
+            )
+            .ok(),
         };
     }
     let mut val_expressions = [None; MAX_VAL_EXPRESSIONS];

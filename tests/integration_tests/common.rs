@@ -210,3 +210,53 @@ pub fn jit_module_with_frame_records(
         },
     )
 }
+
+/// A module at `avma_range` whose CFA is read from the stack, at fp - 16. The return
+/// address is at CFA - 8 and the caller's fp at CFA - 16. The CFA expression ends in
+/// a DW_OP_nop so that it isn't turned into an unwind rule, and every step evaluates
+/// the unwind information.
+pub fn module_with_cfa_on_stack(
+    avma_range: Range<u64>,
+    fp: gimli::Register,
+    ra: gimli::Register,
+) -> Module<Vec<u8>> {
+    use gimli::write::{
+        Address, CallFrameInstruction, CommonInformationEntry, EhFrame, EndianVec, Expression,
+        FrameDescriptionEntry, FrameTable,
+    };
+
+    let encoding = gimli::Encoding {
+        format: gimli::Format::Dwarf32,
+        version: 1,
+        address_size: 8,
+    };
+    let len = avma_range.end - avma_range.start;
+    let mut table = FrameTable::default();
+    let mut cie = CommonInformationEntry::new(encoding, 1, -8, ra);
+    // DW_OP_bregx fp -16; DW_OP_deref; DW_OP_nop
+    let cfa = vec![0x92, fp.0 as u8, 0x70, 0x06, 0x96];
+    cie.add_instruction(CallFrameInstruction::CfaExpression(Expression::raw(cfa)));
+    cie.add_instruction(CallFrameInstruction::Offset(fp, -16));
+    cie.add_instruction(CallFrameInstruction::Offset(ra, -8));
+    let cie_id = table.add_cie(cie);
+    table.add_fde(
+        cie_id,
+        FrameDescriptionEntry::new(Address::Constant(0), len as u32),
+    );
+    let mut eh_frame = EhFrame(EndianVec::new(gimli::LittleEndian));
+    table.write_eh_frame(&mut eh_frame).unwrap();
+    let eh_frame = eh_frame.0.into_vec();
+
+    Module::new(
+        "cfa_on_stack".to_string(),
+        avma_range.clone(),
+        avma_range.start,
+        ExplicitModuleSectionInfo {
+            base_svma: 0,
+            text_svma: Some(0..len),
+            eh_frame_svma: Some(len..len + eh_frame.len() as u64),
+            eh_frame: Some(eh_frame),
+            ..Default::default()
+        },
+    )
+}
