@@ -4,9 +4,10 @@ pub trait UnwindRule: Copy + core::fmt::Debug {
     type UnwindRegs;
 
     /// Storage for the parts of cached rules which don't fit into the rules. It
-    /// lives in the [`Cache`](crate::cache::Cache) and is allocated with it, so
-    /// unwinding doesn't need to allocate.
-    type RuleTable: Default;
+    /// lives in the [`SharedCache`](crate::cache::SharedCache) and is allocated with
+    /// it, so unwinding doesn't need to allocate. Threads add to it at the same time,
+    /// so adding must not wait.
+    type RuleTable: Default + Send + Sync;
 
     fn exec<F>(
         self,

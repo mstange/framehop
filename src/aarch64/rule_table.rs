@@ -1,4 +1,6 @@
+use core::cell::UnsafeCell;
 use core::fmt::Debug;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use super::unwindregs::{UnwindRegsAarch64, ValExpressionValue, MAX_VAL_EXPRESSIONS};
 
@@ -50,54 +52,109 @@ const LIST_CAPACITY: usize = 15;
 ///
 /// The table has a fixed capacity, so interning never allocates. When it is full,
 /// rows with new lists can't be cached, and their CFI rows are evaluated directly.
+///
+/// Threads intern lists at the same time, and interning never waits. Entries are only
+/// added, never changed or removed. Each entry is claimed by one writer, written, and
+/// then published as ready. A thread which finds an entry being written skips it, so
+/// two threads which intern the same list at the same time can add it twice: this
+/// costs capacity, never correctness.
 pub struct RuleTableAarch64 {
-    lists: [ValExpressionRulesAarch64; LIST_CAPACITY],
-    len: usize,
+    lists: [UnsafeCell<ValExpressionRulesAarch64>; LIST_CAPACITY],
+    states: [AtomicU8; LIST_CAPACITY],
 }
+
+/// The entry has no list. Entries after it are empty too.
+const EMPTY: u8 = 0;
+/// A writer claimed the entry and is writing its list.
+const WRITING: u8 = 1;
+/// The entry holds a list, which never changes again.
+const READY: u8 = 2;
+
+// SAFETY: a list is written only by the writer which moved its state from EMPTY to
+// WRITING, and read only after its state is READY, which the writer stores with Release
+// once the list is written and readers load with Acquire.
+unsafe impl Sync for RuleTableAarch64 {}
+unsafe impl Send for RuleTableAarch64 {}
 
 impl RuleTableAarch64 {
     /// Returns the index of `list`, adding it if necessary: 0 for an empty list,
     /// otherwise 1 to 15. Returns `None` if the table is full.
-    pub(crate) fn intern(&mut self, list: &ValExpressionRulesAarch64) -> Option<u8> {
+    pub(crate) fn intern(&self, list: &ValExpressionRulesAarch64) -> Option<u8> {
         if list.iter().all(Option::is_none) {
             return Some(0);
         }
-        if let Some(i) = self.lists[..self.len].iter().position(|l| l == list) {
-            return Some(i as u8 + 1);
+        for i in 0..LIST_CAPACITY {
+            let mut state = self.states[i].load(Ordering::Acquire);
+            if state == EMPTY {
+                match self.states[i].compare_exchange(
+                    EMPTY,
+                    WRITING,
+                    Ordering::Acquire,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => {
+                        // SAFETY: this thread claimed the entry, and no reader reads it
+                        // before it is READY.
+                        unsafe { *self.lists[i].get() = *list };
+                        self.states[i].store(READY, Ordering::Release);
+                        return Some(i as u8 + 1);
+                    }
+                    Err(current) => state = current,
+                }
+            }
+            // SAFETY: a READY list never changes again, and the Acquire load which saw
+            // READY orders its writes before this read.
+            if state == READY && unsafe { &*self.lists[i].get() } == list {
+                return Some(i as u8 + 1);
+            }
+            // WRITING: another thread is writing this entry, maybe with this same list.
+            // Waiting for it could deadlock if it was interrupted or suspended, so skip it.
         }
-        if self.len == LIST_CAPACITY {
-            return None;
-        }
-        self.lists[self.len] = *list;
-        self.len += 1;
-        Some(self.len as u8)
+        None
     }
 
     /// The list for an index which [`intern`](Self::intern) returned, other than 0.
+    ///
+    /// The caller must have the index from `intern` on this thread, or from a cached
+    /// rule which it read with Acquire ordering after another thread's `intern`.
     #[inline]
     pub(crate) fn get(&self, index: u8) -> &ValExpressionRulesAarch64 {
-        &self.lists[usize::from(index) - 1]
+        let i = usize::from(index) - 1;
+        debug_assert_eq!(self.states[i].load(Ordering::Relaxed), READY);
+        // SAFETY: the index came from `intern`, so the entry is READY and never changes
+        // again; see the caller requirement for the ordering.
+        unsafe { &*self.lists[i].get() }
     }
 
     /// The number of lists in the table.
     #[cfg(test)]
     fn len(&self) -> usize {
-        self.len
+        self.states
+            .iter()
+            .filter(|s| s.load(Ordering::Acquire) == READY)
+            .count()
     }
 }
 
 impl Default for RuleTableAarch64 {
     fn default() -> Self {
         Self {
-            lists: [[None; MAX_VAL_EXPRESSIONS]; LIST_CAPACITY],
-            len: 0,
+            lists: core::array::from_fn(|_| UnsafeCell::new([None; MAX_VAL_EXPRESSIONS])),
+            states: core::array::from_fn(|_| AtomicU8::new(EMPTY)),
         }
     }
 }
 
 impl Debug for RuleTableAarch64 {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_list().entries(&self.lists[..self.len]).finish()
+        let mut list = f.debug_list();
+        for i in 0..LIST_CAPACITY {
+            if self.states[i].load(Ordering::Acquire) == READY {
+                // SAFETY: READY lists never change again.
+                list.entry(unsafe { &*self.lists[i].get() });
+            }
+        }
+        list.finish()
     }
 }
 
@@ -119,7 +176,7 @@ mod test {
 
     #[test]
     fn test_intern() {
-        let mut table = RuleTableAarch64::default();
+        let table = RuleTableAarch64::default();
         assert_eq!(table.intern(&[None; MAX_VAL_EXPRESSIONS]), Some(0));
         assert_eq!(table.len(), 0);
         assert_eq!(table.intern(&list(22)), Some(1));

@@ -428,7 +428,7 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
             // The fallback rule is the same for all addresses outside of modules, and it
             // costs nothing to compute, so it isn't cached.
             let return_address = A::UnwindRule::fallback_rule().exec(
-                &cache.rule_table,
+                &cache.shared.rule_table,
                 is_first_frame,
                 regs,
                 read_stack,
@@ -438,10 +438,14 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
         // Rules for addresses in a module only depend on that module, so they are cached
         // under the module's key and shared by all unwinders which have this module.
         let cache_key = module.cache_key | (u64::from(is_first_frame) * FIRST_FRAME_KEY_BIT);
-        let cache_handle = match cache.rule_cache.lookup(lookup_address, cache_key) {
+        let cache_handle = match cache.shared.rule_cache.lookup(
+            lookup_address,
+            cache_key,
+            &mut cache.stats,
+        ) {
             CacheResult::Hit(unwind_rule) => {
                 let return_address =
-                    unwind_rule.exec(&cache.rule_table, is_first_frame, regs, read_stack)?;
+                    unwind_rule.exec(&cache.shared.rule_table, is_first_frame, regs, read_stack)?;
                 return to_return_address(return_address);
             }
             CacheResult::Miss(handle) => handle,
@@ -458,7 +462,7 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
             Ok(UnwindResult::ExecRule(rule)) => rule,
             Ok(UnwindResult::ExecRuleUncached(rule)) => {
                 let return_address =
-                    rule.exec(&cache.rule_table, is_first_frame, regs, read_stack)?;
+                    rule.exec(&cache.shared.rule_table, is_first_frame, regs, read_stack)?;
                 return to_return_address(return_address);
             }
             Ok(UnwindResult::Uncacheable(return_address)) => {
@@ -472,7 +476,7 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
             // cached for it.
             Err(err) if err.depends_on_walk() => {
                 let return_address = A::UnwindRule::fallback_rule().exec(
-                    &cache.rule_table,
+                    &cache.shared.rule_table,
                     is_first_frame,
                     regs,
                     read_stack,
@@ -484,9 +488,9 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
                 A::UnwindRule::fallback_rule()
             }
         };
-        cache.rule_cache.insert(cache_handle, unwind_rule);
+        cache.shared.rule_cache.insert(cache_handle, unwind_rule);
         let return_address =
-            unwind_rule.exec(&cache.rule_table, is_first_frame, regs, read_stack)?;
+            unwind_rule.exec(&cache.shared.rule_table, is_first_frame, regs, read_stack)?;
         to_return_address(return_address)
     }
 
@@ -552,7 +556,7 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
                             UnwindSectionType::EhFrame,
                             None,
                             &mut cache.gimli_unwind_context,
-                            &mut cache.rule_table,
+                            &cache.shared.rule_table,
                             base_addresses.clone(),
                             module.base_svma,
                         );
@@ -577,7 +581,7 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
                     UnwindSectionType::EhFrame,
                     Some(eh_frame_hdr_data),
                     &mut cache.gimli_unwind_context,
-                    &mut cache.rule_table,
+                    &cache.shared.rule_table,
                     base_addresses.clone(),
                     module.base_svma,
                 );
@@ -602,7 +606,7 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
                     UnwindSectionType::EhFrame,
                     None,
                     &mut cache.gimli_unwind_context,
-                    &mut cache.rule_table,
+                    &cache.shared.rule_table,
                     base_addresses.clone(),
                     module.base_svma,
                 );
@@ -627,7 +631,7 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
                     UnwindSectionType::DebugFrame,
                     None,
                     &mut cache.gimli_unwind_context,
-                    &mut cache.rule_table,
+                    &cache.shared.rule_table,
                     base_addresses.clone(),
                     module.base_svma,
                 );
