@@ -83,8 +83,8 @@ pub(crate) struct LocalCache<P: AllocationPolicy> {
 ///
 /// The cache stores unwind rules for addresses it has seen before, and it stores the
 /// unwind context which gimli needs for DWARF CFI evaluation. The rule cache has
-/// 16381 slots, of 24 bytes each on x86_64 and 32 bytes each on aarch64: 384 KiB and
-/// 512 KiB in total.
+/// 16381 slots, of 32 bytes each on x86_64, riscv64, loongarch64 and mips64, and 40
+/// bytes each on aarch64: 512 KiB and 640 KiB in total.
 ///
 /// Type arguments:
 ///
