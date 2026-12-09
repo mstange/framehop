@@ -192,7 +192,8 @@ pub struct CacheStats {
     /// The number of successful cache hits.
     pub hit_count: u64,
     /// The number of cache misses that were due to an empty slot. This also counts
-    /// slots which another thread was writing at the same time.
+    /// slots which another thread was writing at the same time, through another
+    /// [`Cache`](crate::Cache) with the same [`SharedCache`](crate::SharedCache).
     pub miss_empty_slot_count: u64,
     /// The number of cache misses that were due to a filled slot whose rule was
     /// stored for the same address in a different module. That module can be from
