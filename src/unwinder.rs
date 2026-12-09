@@ -438,7 +438,8 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
         // Rules for addresses in a module only depend on that module, so they are cached
         // under the module's key and shared by all unwinders which have this module.
         let cache_key = module.cache_key | (u64::from(is_first_frame) * FIRST_FRAME_KEY_BIT);
-        let cache_handle = match cache.rule_cache.lookup(lookup_address, cache_key) {
+        let stats = &mut cache.local.stats;
+        let cache_handle = match cache.rule_cache.lookup(lookup_address, cache_key, stats) {
             CacheResult::Hit(unwind_rule) => {
                 let return_address =
                     unwind_rule.exec(&cache.rule_table, is_first_frame, regs, read_stack)?;
@@ -551,7 +552,7 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
                             EndianSlice::new(eh_frame_data, LittleEndian),
                             UnwindSectionType::EhFrame,
                             None,
-                            &mut cache.gimli_unwind_context,
+                            &mut cache.local.gimli_unwind_context,
                             &mut cache.rule_table,
                             base_addresses.clone(),
                             module.base_svma,
@@ -576,7 +577,7 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
                     EndianSlice::new(eh_frame, LittleEndian),
                     UnwindSectionType::EhFrame,
                     Some(eh_frame_hdr_data),
-                    &mut cache.gimli_unwind_context,
+                    &mut cache.local.gimli_unwind_context,
                     &mut cache.rule_table,
                     base_addresses.clone(),
                     module.base_svma,
@@ -601,7 +602,7 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
                     EndianSlice::new(eh_frame, LittleEndian),
                     UnwindSectionType::EhFrame,
                     None,
-                    &mut cache.gimli_unwind_context,
+                    &mut cache.local.gimli_unwind_context,
                     &mut cache.rule_table,
                     base_addresses.clone(),
                     module.base_svma,
@@ -626,7 +627,7 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
                     EndianSlice::new(debug_frame, LittleEndian),
                     UnwindSectionType::DebugFrame,
                     None,
-                    &mut cache.gimli_unwind_context,
+                    &mut cache.local.gimli_unwind_context,
                     &mut cache.rule_table,
                     base_addresses.clone(),
                     module.base_svma,

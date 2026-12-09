@@ -6,7 +6,6 @@ const CACHE_ENTRY_COUNT: usize = 16381;
 
 pub struct RuleCache<R: UnwindRule> {
     entries: Box<[Option<CacheEntry<R>>; CACHE_ENTRY_COUNT]>,
-    stats: CacheStats,
 }
 
 impl<R: UnwindRule> RuleCache<R> {
@@ -17,28 +16,27 @@ impl<R: UnwindRule> RuleCache<R> {
                 .into_boxed_slice()
                 .try_into()
                 .unwrap_or_else(|_| unreachable!()),
-            stats: CacheStats::new(),
         }
     }
 
     /// `key` is the cache key of the module that contains the address, with the first
-    /// frame bit set for the first frame.
-    pub fn lookup(&mut self, address: u64, key: u64) -> CacheResult<R> {
+    /// frame bit set for the first frame. The outcome is counted in `stats`.
+    pub fn lookup(&self, address: u64, key: u64, stats: &mut CacheStats) -> CacheResult<R> {
         let slot = (address % (CACHE_ENTRY_COUNT as u64)) as u16;
         match &self.entries[slot as usize] {
             None => {
-                self.stats.miss_empty_slot_count += 1;
+                stats.miss_empty_slot_count += 1;
             }
             Some(entry) => {
                 if entry.key == key {
                     if entry.address == address {
-                        self.stats.hit_count += 1;
+                        stats.hit_count += 1;
                         return CacheResult::Hit(entry.unwind_rule);
                     } else {
-                        self.stats.miss_wrong_address_count += 1;
+                        stats.miss_wrong_address_count += 1;
                     }
                 } else {
-                    self.stats.miss_wrong_modules_count += 1;
+                    stats.miss_wrong_modules_count += 1;
                 }
             }
         }
@@ -52,11 +50,6 @@ impl<R: UnwindRule> RuleCache<R> {
             key,
             unwind_rule,
         });
-    }
-
-    /// Returns a snapshot of the cache usage statistics.
-    pub fn stats(&self) -> CacheStats {
-        self.stats
     }
 }
 
@@ -83,8 +76,9 @@ struct CacheEntry<R: UnwindRule> {
     unwind_rule: R,
 }
 
-/// Statistics about the effectiveness of the rule cache. Addresses outside of all
-/// modules don't use the cache, so they are not counted.
+/// Statistics about the effectiveness of the rule cache, for the lookups made through
+/// one [`Cache`](crate::Cache). Addresses outside of all modules don't use the cache, so
+/// they are not counted.
 #[derive(Default, Debug, Clone, Copy)]
 pub struct CacheStats {
     /// The number of successful cache hits.

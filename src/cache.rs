@@ -62,6 +62,18 @@ impl sealed::AllocationPolicySealed for MayAllocateDuringUnwind {
     type GimliEvaluationStorage<R: gimli::Reader> = gimli::StoreOnHeap;
 }
 
+/// The parts of a [`Cache`] which only its own unwinding uses and writes to.
+///
+/// It is aligned to 128 bytes, so that it fills whole cache lines. The statistics are
+/// written on every lookup, and caches which are used on different threads, and whose
+/// memory is next to each other, would otherwise write to the same cache line.
+#[repr(align(128))]
+pub(crate) struct LocalCache<P: AllocationPolicy> {
+    pub(crate) stats: CacheStats,
+    pub(crate) gimli_unwind_context:
+        gimli::UnwindContext<usize, P::GimliUnwindContextStorage<usize>>,
+}
+
 /// The unwinder cache. This needs to be created upfront before unwinding. During
 /// unwinding, the unwinder needs exclusive access to this cache.
 ///
@@ -79,8 +91,7 @@ impl sealed::AllocationPolicySealed for MayAllocateDuringUnwind {
 ///  - `A`: The CPU [`Arch`].
 ///  - `P`: The [`AllocationPolicy`].
 pub struct Cache<A: Arch, P: AllocationPolicy = MayAllocateDuringUnwind> {
-    pub(crate) gimli_unwind_context:
-        Box<gimli::UnwindContext<usize, P::GimliUnwindContextStorage<usize>>>,
+    pub(crate) local: Box<LocalCache<P>>,
     pub(crate) rule_cache: RuleCache<A::UnwindRule>,
     pub(crate) rule_table: RuleTable<A>,
 }
@@ -96,7 +107,10 @@ impl<A: Arch> Cache<A, MayAllocateDuringUnwind> {
 impl<A: Arch, P: AllocationPolicy> Default for Cache<A, P> {
     fn default() -> Self {
         Self {
-            gimli_unwind_context: Box::new(gimli::UnwindContext::new_in()),
+            local: Box::new(LocalCache {
+                stats: CacheStats::new(),
+                gimli_unwind_context: gimli::UnwindContext::new_in(),
+            }),
             rule_cache: RuleCache::new(),
             rule_table: Default::default(),
         }
@@ -106,6 +120,6 @@ impl<A: Arch, P: AllocationPolicy> Default for Cache<A, P> {
 impl<A: Arch, P: AllocationPolicy> Cache<A, P> {
     /// Returns a snapshot of the cache usage statistics.
     pub fn stats(&self) -> CacheStats {
-        self.rule_cache.stats()
+        self.local.stats
     }
 }
