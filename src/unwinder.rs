@@ -553,7 +553,7 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
                             UnwindSectionType::EhFrame,
                             None,
                             &mut cache.local.gimli_unwind_context,
-                            &mut cache.rule_table,
+                            &cache.rule_table,
                             base_addresses.clone(),
                             module.base_svma,
                         );
@@ -578,7 +578,7 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
                     UnwindSectionType::EhFrame,
                     Some(eh_frame_hdr_data),
                     &mut cache.local.gimli_unwind_context,
-                    &mut cache.rule_table,
+                    &cache.rule_table,
                     base_addresses.clone(),
                     module.base_svma,
                 );
@@ -603,7 +603,7 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
                     UnwindSectionType::EhFrame,
                     None,
                     &mut cache.local.gimli_unwind_context,
-                    &mut cache.rule_table,
+                    &cache.rule_table,
                     base_addresses.clone(),
                     module.base_svma,
                 );
@@ -628,7 +628,7 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
                     UnwindSectionType::DebugFrame,
                     None,
                     &mut cache.local.gimli_unwind_context,
-                    &mut cache.rule_table,
+                    &cache.rule_table,
                     base_addresses.clone(),
                     module.base_svma,
                 );

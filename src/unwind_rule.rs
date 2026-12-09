@@ -6,8 +6,9 @@ pub trait UnwindRule: Copy + core::fmt::Debug {
 
     /// Storage for the parts of cached rules which don't fit into the rules. It
     /// lives in the [`Cache`](crate::cache::Cache) and is allocated with it, so
-    /// unwinding doesn't need to allocate.
-    type RuleTable: Default;
+    /// unwinding doesn't need to allocate. Threads add to it at the same time, so
+    /// adding must not wait.
+    type RuleTable: Default + Send + Sync;
 
     /// The 64-bit words which the rule cache stores the rule in.
     type Words: RuleWords;
