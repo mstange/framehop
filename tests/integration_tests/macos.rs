@@ -1155,3 +1155,22 @@ fn test_go_debug_frame() {
     );
     assert_eq!(res, Ok(None));
 }
+
+#[test]
+fn test_function_start_compact_unwind_info() {
+    let base = 0x1003fc000;
+    let mut unwinder = UnwinderAarch64::new();
+    common::add_object(
+        &mut unwinder,
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/macos/arm64/fp/query-api"),
+        base,
+    );
+    // `aho_corasick::packed::rabinkarp::RabinKarp::find_at` in the fixture, relative to
+    // the start of __TEXT.
+    let start = base + 0x148b4;
+    let ip = FrameAddress::from_instruction_pointer;
+    assert_eq!(unwinder.function_start(ip(start)), Some(start));
+    assert_eq!(unwinder.function_start(ip(start + 4)), Some(start));
+    // The Mach-O header comes before the first function.
+    assert_eq!(unwinder.function_start(ip(base)), None);
+}

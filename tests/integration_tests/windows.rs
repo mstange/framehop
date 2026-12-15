@@ -53,3 +53,36 @@ fn test_failed_stack_read_is_not_cached_pe() {
     assert_eq!(regs.sp(), 0x7020);
     assert_eq!(regs.bp(), 0x8000);
 }
+
+#[test]
+fn test_function_start_pe() {
+    // Two functions, at 0x1000..0x1100 and 0x1200..0x1280, with a gap between them.
+    let pdata = [0x1000u32, 0x1100, 0x2000, 0x1200, 0x1280, 0x2000]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    let xdata = vec![1, 0, 0, 0]; // version 1, no prolog, no unwind codes
+    let mut unwinder = UnwinderX86_64::new();
+    unwinder.add_module(Module::new(
+        "pe".to_string(),
+        0x10000..0x20000,
+        0x10000,
+        ExplicitModuleSectionInfo {
+            base_svma: 0,
+            pdata: Some(pdata),
+            xdata_svma: Some(0x2000..0x2004),
+            xdata: Some(xdata),
+            ..Default::default()
+        },
+    ));
+    let ip = FrameAddress::from_instruction_pointer;
+    assert_eq!(unwinder.function_start(ip(0x11000)), Some(0x11000));
+    assert_eq!(unwinder.function_start(ip(0x110ff)), Some(0x11000));
+    assert_eq!(unwinder.function_start(ip(0x11250)), Some(0x11200));
+    // A return address after the last instruction of the first function.
+    let return_address = FrameAddress::from_return_address(0x11100).unwrap();
+    assert_eq!(unwinder.function_start(return_address), Some(0x11000));
+    // Before the first function, and in the gap.
+    assert_eq!(unwinder.function_start(ip(0x10fff)), None);
+    assert_eq!(unwinder.function_start(ip(0x11100)), None);
+}

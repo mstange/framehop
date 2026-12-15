@@ -99,4 +99,10 @@ pub trait PeUnwinding: ArchRules {
     where
         F: FnMut(u64) -> Result<u64, ()>,
         D: core::ops::Deref<Target = [u8]>;
+
+    /// The start RVA of the `.pdata` entry that covers the RVA `address`, if supported.
+    fn function_start(pdata: &[u8], address: u32) -> Option<u32> {
+        let _ = (pdata, address);
+        None
+    }
 }
