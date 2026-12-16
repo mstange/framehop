@@ -941,3 +941,58 @@ fn test_unsupported_register_is_cached_x86_64() {
     }
     assert_eq!((cache.stats().hits(), cache.stats().misses()), (1, 1));
 }
+
+#[test]
+fn test_function_start_eh_frame_hdr() {
+    let base = 0x7f00_0000_0000;
+    let mut unwinder = UnwinderX86_64::new();
+    common::add_object(
+        &mut unwinder,
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/linux/x86_64/nofp/libc.so.6"),
+        base,
+    );
+    // `malloc` and `free` in the fixture.
+    for start in [base + 0xa8990, base + 0xa8c90] {
+        let ip = FrameAddress::from_instruction_pointer;
+        assert_eq!(unwinder.function_start(ip(start)), Some(start));
+        assert_eq!(unwinder.function_start(ip(start + 1)), Some(start));
+        let return_address = FrameAddress::from_return_address(start + 1).unwrap();
+        assert_eq!(unwinder.function_start(return_address), Some(start));
+    }
+    // The ELF header has no FDE, and no module covers the address below the image.
+    let ip = FrameAddress::from_instruction_pointer;
+    assert_eq!(unwinder.function_start(ip(base)), None);
+    assert_eq!(unwinder.function_start(ip(base - 1)), None);
+}
+
+#[test]
+fn test_function_start_eh_frame_without_hdr() {
+    use object::{Object, ObjectSection};
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/linux/x86_64/nofp/libc.so.6");
+    let buf = std::fs::read(path).unwrap();
+    let file = object::File::parse(&buf[..]).unwrap();
+    let eh_frame = file.section_by_name(".eh_frame").unwrap();
+    let text = file.section_by_name(".text").unwrap();
+    let range = |s: &object::Section| s.address()..s.address() + s.size();
+    let info = framehop::ExplicitModuleSectionInfo {
+        base_svma: 0,
+        text_svma: Some(range(&text)),
+        eh_frame_svma: Some(range(&eh_frame)),
+        eh_frame: Some(eh_frame.data().unwrap().to_vec()),
+        ..Default::default()
+    };
+    let base = 0x7f00_0000_0000;
+    let module = framehop::Module::new("libc".into(), base..base + buf.len() as u64, base, info);
+    let malloc = base + 0xa8990;
+    let ip = FrameAddress::from_instruction_pointer;
+    assert_eq!(
+        UnwinderX86_64::function_start_with_module(&module, ip(malloc + 1)),
+        Some(malloc)
+    );
+    // Outside of the module.
+    assert_eq!(
+        UnwinderX86_64::function_start_with_module(&module, ip(base - 1)),
+        None
+    );
+}
