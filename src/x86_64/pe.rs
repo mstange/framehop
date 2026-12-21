@@ -99,6 +99,11 @@ impl From<&'_ UnwindOperation> for OffsetOrPop {
 const MAX_UNWIND_INFOS: usize = 33;
 
 impl PeUnwinding for ArchX86_64 {
+    fn function_start(pdata: &[u8], address: u32) -> Option<u32> {
+        let function = FunctionTableEntries::parse(pdata).lookup(address)?;
+        Some(function.begin_address.get())
+    }
+
     fn unwind_frame<F, D>(
         sections: PeSections<D>,
         address: u32,

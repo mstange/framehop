@@ -1,11 +1,13 @@
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use gimli::{EndianSlice, LittleEndian};
+use gimli::{EndianSlice, LittleEndian, UnwindSection};
 
 use crate::arch::{Arch, ArchRules};
 use crate::cache::{AllocationPolicy, Cache};
-use crate::dwarf::{DwarfCfiIndex, DwarfUnwinder, DwarfUnwinding, UnwindSectionType};
+use crate::dwarf::{
+    fde_start_svma, DwarfCfiIndex, DwarfUnwinder, DwarfUnwinding, UnwindSectionType,
+};
 use crate::error::{Error, UnwinderError};
 use crate::instruction_analysis::InstructionAnalysis;
 
@@ -408,6 +410,118 @@ impl<A: Arch, D: Deref<Target = [u8]>> Unwinder<A, D> {
         let lookup_address = address.address_for_lookup();
         let module = module.and_then(|m| Some((m, m.relative_address(lookup_address)?)));
         Self::unwind_frame_in_module(module, address, regs, cache, read_stack)
+    }
+
+    /// Returns the start address of the function that contains `address`, according to
+    /// the unwind information of the module that contains it.
+    ///
+    /// This is the start of the unwind information entry that covers the address: an FDE
+    /// in DWARF CFI, a function in compact unwind info, or an entry in `.pdata`. A function
+    /// that the compiler split into several parts has an entry for each part. Returns
+    /// `None` if no module contains the address, or if the module's unwind information has
+    /// no entry that covers it.
+    ///
+    /// For a return address, the function is the one that contains the call, as for
+    /// [`unwind_frame`](Self::unwind_frame).
+    pub fn function_start(&self, address: FrameAddress) -> Option<u64> {
+        let (module, relative_address) =
+            self.find_module_for_address(address.address_for_lookup())?;
+        Self::function_start_in_module(module, relative_address)
+    }
+
+    /// Returns the start address of the function that contains `address`, with a module
+    /// that the caller has looked up, without an unwinder instance.
+    ///
+    /// This is for callers of [`unwind_frame_with_module`](Self::unwind_frame_with_module).
+    /// Returns `None` if the address is outside of `module`, and otherwise the same as
+    /// [`function_start`](Self::function_start).
+    ///
+    /// Call it on the unwinder type of the module's architecture, for example as
+    /// `UnwinderX86_64::function_start_with_module(module, address)`.
+    pub fn function_start_with_module(module: &Module<D>, address: FrameAddress) -> Option<u64> {
+        let relative_address = module.relative_address(address.address_for_lookup())?;
+        Self::function_start_in_module(module, relative_address)
+    }
+
+    fn function_start_in_module(module: &Module<D>, relative_address: u32) -> Option<u64> {
+        let lookup_svma = module.base_svma.checked_add(u64::from(relative_address))?;
+        // An SVMA in the module, as an address in the process.
+        let avma_of_svma = |svma: u64| {
+            let offset = svma.checked_sub(module.base_svma)?;
+            module.base_avma.checked_add(offset)
+        };
+        match &*module.unwind_data {
+            #[cfg(feature = "macho")]
+            ModuleUnwindDataInternal::CompactUnwindInfoAndEhFrame { unwind_info, .. } => {
+                let function = macho_unwind_info::UnwindInfo::parse(&unwind_info[..])
+                    .ok()?
+                    .lookup(relative_address)
+                    .ok()??;
+                module
+                    .base_avma
+                    .checked_add(u64::from(function.start_address))
+            }
+            ModuleUnwindDataInternal::EhFrameHdrAndEhFrame {
+                eh_frame_hdr,
+                eh_frame,
+                base_addresses,
+            } => {
+                let hdr = gimli::EhFrameHdr::new(&eh_frame_hdr[..], LittleEndian)
+                    .parse(base_addresses, 8)
+                    .ok()?;
+                let mut section = gimli::EhFrame::new(&eh_frame[..], LittleEndian);
+                section.set_address_size(8);
+                section.set_vendor(A::VENDOR);
+                let fde = hdr
+                    .table()?
+                    .fde_for_address(
+                        &section,
+                        base_addresses,
+                        lookup_svma,
+                        gimli::EhFrame::cie_from_offset,
+                    )
+                    .ok()?;
+                avma_of_svma(fde.initial_address())
+            }
+            ModuleUnwindDataInternal::DwarfCfiIndexAndEhFrame {
+                index,
+                eh_frame,
+                base_addresses,
+            } => {
+                let fde_offset = index.fde_offset_for_relative_address(relative_address)?;
+                let mut section = gimli::EhFrame::new(&eh_frame[..], LittleEndian);
+                section.set_address_size(8);
+                section.set_vendor(A::VENDOR);
+                avma_of_svma(fde_start_svma(
+                    &section,
+                    base_addresses,
+                    lookup_svma,
+                    fde_offset,
+                )?)
+            }
+            ModuleUnwindDataInternal::DwarfCfiIndexAndDebugFrame {
+                index,
+                debug_frame,
+                base_addresses,
+            } => {
+                let fde_offset = index.fde_offset_for_relative_address(relative_address)?;
+                let mut section = gimli::DebugFrame::new(&debug_frame[..], LittleEndian);
+                section.set_address_size(8);
+                section.set_vendor(A::VENDOR);
+                avma_of_svma(fde_start_svma(
+                    &section,
+                    base_addresses,
+                    lookup_svma,
+                    fde_offset,
+                )?)
+            }
+            #[cfg(feature = "pe")]
+            ModuleUnwindDataInternal::PeUnwindInfo { pdata, .. } => {
+                let start = <A as PeUnwinding>::function_start(&pdata[..], relative_address)?;
+                module.base_avma.checked_add(u64::from(start))
+            }
+            ModuleUnwindDataInternal::None => None,
+        }
     }
 
     /// Unwinds with `module`, the module that contains `address` and the relative lookup

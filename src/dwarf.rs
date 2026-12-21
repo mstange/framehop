@@ -325,6 +325,23 @@ where
     }
 }
 
+/// The start SVMA of the FDE at `fde_offset`, if it covers the SVMA `lookup_svma`.
+pub(crate) fn fde_start_svma<R: Reader, US: UnwindSection<R>>(
+    unwind_section: &US,
+    bases: &BaseAddresses,
+    lookup_svma: u64,
+    fde_offset: u32,
+) -> Option<u64> {
+    let fde = unwind_section
+        .fde_from_offset(
+            bases,
+            US::Offset::from(R::Offset::from_u32(fde_offset)),
+            US::cie_from_offset,
+        )
+        .ok()?;
+    fde.contains(lookup_svma).then(|| fde.initial_address())
+}
+
 pub(crate) fn base_addresses_for_sections<D>(
     section_info: &mut impl ModuleSectionInfo<D>,
 ) -> BaseAddresses {
